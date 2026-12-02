@@ -15,15 +15,20 @@ mod win_impl {
         DwmGetWindowAttribute, DwmSetWindowAttribute, DWMWA_CLOAKED, DWMWA_EXCLUDED_FROM_PEEK,
         DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
     };
+    use windows::Win32::Graphics::Gdi::{
+        GetMonitorInfoW, MonitorFromRect, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+    };
     use windows::Win32::UI::Accessibility::{SetWinEventHook, HWINEVENTHOOK};
+    use windows::Win32::UI::HiDpi::GetDpiForWindow;
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_CONTROL};
     use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
     use windows::Win32::UI::WindowsAndMessaging::{
         EnumWindows, FindWindowExW, FindWindowW, GetClassNameW, GetWindow, GetWindowLongPtrW,
         GetWindowRect, IsIconic, IsWindow, IsWindowVisible, SetWindowLongPtrW, SetWindowPos,
         EVENT_SYSTEM_FOREGROUND, GWL_EXSTYLE, GWLP_HWNDPARENT, GW_HWNDPREV, HWND_NOTOPMOST,
         HWND_TOPMOST, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
-        WINDOWPOS, WINEVENT_OUTOFCONTEXT, WM_NCDESTROY, WM_WINDOWPOSCHANGING, WS_EX_APPWINDOW,
-        WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+        WINDOWPOS, WINEVENT_OUTOFCONTEXT, WM_MOVING, WM_NCDESTROY, WM_WINDOWPOSCHANGING,
+        WS_EX_APPWINDOW, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
     };
 
     const SUBCLASS_ID: usize = 0xBB40_7E02;
@@ -231,6 +236,121 @@ mod win_impl {
         });
     }
 
+    unsafe fn apply_magnetic_edge_snap(hwnd: HWND, rect: &mut RECT) {
+        // Hold Ctrl while dragging to temporarily bypass magnetic snapping for pixel-level positioning
+        if (GetAsyncKeyState(VK_CONTROL.0 as i32) as u16 & 0x8000) != 0 {
+            return;
+        }
+
+        let w = rect.right - rect.left;
+        let h = rect.bottom - rect.top;
+        if w <= 0 || h <= 0 {
+            return;
+        }
+
+        let dpi = GetDpiForWindow(hwnd);
+        let sf = if dpi > 0 { dpi as f64 / 96.0 } else { 1.0 };
+        let snap = (20.0 * sf).round() as i32;
+        let peer_gap = (10.0 * sf).round() as i32;
+
+        let mut snapped_x = false;
+        let mut snapped_y = false;
+
+        // 1. Snap to current monitor's desktop work area edges (respects taskbar & multi-monitor)
+        let hmon = MonitorFromRect(rect as *const RECT, MONITOR_DEFAULTTONEAREST);
+        if !hmon.is_invalid() {
+            let mut mi = MONITORINFO {
+                cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+                ..Default::default()
+            };
+            if GetMonitorInfoW(hmon, &mut mi).as_bool() {
+                let wa = mi.rcWork;
+                if (rect.left - wa.left).abs() <= snap {
+                    rect.left = wa.left;
+                    rect.right = wa.left + w;
+                    snapped_x = true;
+                } else if (rect.right - wa.right).abs() <= snap {
+                    rect.right = wa.right;
+                    rect.left = wa.right - w;
+                    snapped_x = true;
+                }
+
+                if (rect.top - wa.top).abs() <= snap {
+                    rect.top = wa.top;
+                    rect.bottom = wa.top + h;
+                    snapped_y = true;
+                } else if (rect.bottom - wa.bottom).abs() <= snap {
+                    rect.bottom = wa.bottom;
+                    rect.top = wa.bottom - h;
+                    snapped_y = true;
+                }
+            }
+        }
+
+        // 2. Also snap neatly to sibling BBnote window edges for effortless tidy alignment
+        let self_key = hwnd.0 as isize;
+        let peers: Vec<isize> = modes_map()
+            .lock()
+            .map(|m| m.keys().copied().filter(|&k| k != self_key).collect())
+            .unwrap_or_default();
+
+        for peer_key in peers {
+            let peer_hwnd = HWND(peer_key as *mut c_void);
+            if !IsWindow(peer_hwnd).as_bool() || !IsWindowVisible(peer_hwnd).as_bool() {
+                continue;
+            }
+            let mut other = RECT::default();
+            if GetWindowRect(peer_hwnd, &mut other).is_err() {
+                continue;
+            }
+
+            let near_vertical =
+                rect.bottom >= other.top - snap * 2 && rect.top <= other.bottom + snap * 2;
+            let near_horizontal =
+                rect.right >= other.left - snap * 2 && rect.left <= other.right + snap * 2;
+
+            if !snapped_x && near_vertical {
+                if (rect.left - other.left).abs() <= snap {
+                    rect.left = other.left;
+                    rect.right = other.left + w;
+                    snapped_x = true;
+                } else if (rect.right - other.right).abs() <= snap {
+                    rect.right = other.right;
+                    rect.left = other.right - w;
+                    snapped_x = true;
+                } else if (rect.left - (other.right + peer_gap)).abs() <= snap {
+                    rect.left = other.right + peer_gap;
+                    rect.right = rect.left + w;
+                    snapped_x = true;
+                } else if (rect.right - (other.left - peer_gap)).abs() <= snap {
+                    rect.right = other.left - peer_gap;
+                    rect.left = rect.right - w;
+                    snapped_x = true;
+                }
+            }
+
+            if !snapped_y && near_horizontal {
+                if (rect.top - other.top).abs() <= snap {
+                    rect.top = other.top;
+                    rect.bottom = other.top + h;
+                    snapped_y = true;
+                } else if (rect.bottom - other.bottom).abs() <= snap {
+                    rect.bottom = other.bottom;
+                    rect.top = other.bottom - h;
+                    snapped_y = true;
+                } else if (rect.top - (other.bottom + peer_gap)).abs() <= snap {
+                    rect.top = other.bottom + peer_gap;
+                    rect.bottom = rect.top + h;
+                    snapped_y = true;
+                } else if (rect.bottom - (other.top - peer_gap)).abs() <= snap {
+                    rect.bottom = other.top - peer_gap;
+                    rect.top = rect.bottom - h;
+                    snapped_y = true;
+                }
+            }
+        }
+    }
+
     unsafe extern "system" fn desktop_subclass_proc(
         hwnd: HWND,
         umsg: u32,
@@ -239,7 +359,10 @@ mod win_impl {
         uid_subclass: usize,
         _dw_ref_data: usize,
     ) -> LRESULT {
-        if umsg == WM_WINDOWPOSCHANGING && !IN_ZORDER_UPDATE.load(Ordering::SeqCst) {
+        if umsg == WM_MOVING && lparam.0 != 0 {
+            let rect = &mut *(lparam.0 as *mut RECT);
+            apply_magnetic_edge_snap(hwnd, rect);
+        } else if umsg == WM_WINDOWPOSCHANGING && !IN_ZORDER_UPDATE.load(Ordering::SeqCst) {
             let always_on_top = modes_map()
                 .lock()
                 .ok()
