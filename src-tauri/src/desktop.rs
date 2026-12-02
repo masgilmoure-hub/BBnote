@@ -10,7 +10,7 @@ mod win_impl {
     use std::sync::{Mutex, Once, OnceLock};
     use tauri::WebviewWindow;
     use windows::core::w;
-    use windows::Win32::Foundation::{BOOL, HWND, LPARAM, LRESULT, RECT, WPARAM};
+    use windows::Win32::Foundation::{BOOL, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
     use windows::Win32::Graphics::Dwm::{
         DwmGetWindowAttribute, DwmSetWindowAttribute, DWMWA_CLOAKED, DWMWA_EXCLUDED_FROM_PEEK,
         DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
@@ -23,22 +23,34 @@ mod win_impl {
     use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_CONTROL};
     use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
     use windows::Win32::UI::WindowsAndMessaging::{
-        EnumWindows, FindWindowExW, FindWindowW, GetClassNameW, GetWindow, GetWindowLongPtrW,
-        GetWindowRect, IsIconic, IsWindow, IsWindowVisible, SetWindowLongPtrW, SetWindowPos,
-        EVENT_SYSTEM_FOREGROUND, GWL_EXSTYLE, GWLP_HWNDPARENT, GW_HWNDPREV, HWND_NOTOPMOST,
-        HWND_TOPMOST, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
-        WINDOWPOS, WINEVENT_OUTOFCONTEXT, WM_MOVING, WM_NCDESTROY, WM_WINDOWPOSCHANGING,
-        WS_EX_APPWINDOW, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+        EnumWindows, FindWindowExW, FindWindowW, GetClassNameW, GetCursorPos, GetWindow,
+        GetWindowLongPtrW, GetWindowRect, IsIconic, IsWindow, IsWindowVisible, SetWindowLongPtrW,
+        SetWindowPos, EVENT_SYSTEM_FOREGROUND, GWL_EXSTYLE, GWLP_HWNDPARENT, GW_HWNDPREV,
+        HWND_NOTOPMOST, HWND_TOPMOST, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+        SWP_NOZORDER, WINDOWPOS, WINEVENT_OUTOFCONTEXT, WM_ENTERSIZEMOVE, WM_EXITSIZEMOVE,
+        WM_MOVING, WM_NCDESTROY, WM_WINDOWPOSCHANGING, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW,
+        WS_EX_TOPMOST,
     };
 
     const SUBCLASS_ID: usize = 0xBB40_7E02;
 
+    #[derive(Clone, Copy)]
+    struct DragAnchor {
+        cursor: POINT,
+        rect: RECT,
+    }
+
     static WINDOW_MODES: OnceLock<Mutex<HashMap<isize, bool>>> = OnceLock::new();
+    static DRAG_ANCHORS: OnceLock<Mutex<HashMap<isize, DragAnchor>>> = OnceLock::new();
     static HOOK_INIT: Once = Once::new();
     static IN_ZORDER_UPDATE: AtomicBool = AtomicBool::new(false);
 
     fn modes_map() -> &'static Mutex<HashMap<isize, bool>> {
         WINDOW_MODES.get_or_init(|| Mutex::new(HashMap::new()))
+    }
+
+    fn drag_anchors() -> &'static Mutex<HashMap<isize, DragAnchor>> {
+        DRAG_ANCHORS.get_or_init(|| Mutex::new(HashMap::new()))
     }
 
     fn debug_log(msg: &str) {
@@ -359,8 +371,40 @@ mod win_impl {
         uid_subclass: usize,
         _dw_ref_data: usize,
     ) -> LRESULT {
-        if umsg == WM_MOVING && lparam.0 != 0 {
+        if umsg == WM_ENTERSIZEMOVE {
+            let mut cursor = POINT::default();
+            let mut wr = RECT::default();
+            if GetCursorPos(&mut cursor).is_ok() && GetWindowRect(hwnd, &mut wr).is_ok() {
+                if let Ok(mut anchors) = drag_anchors().lock() {
+                    anchors.insert(hwnd.0 as isize, DragAnchor { cursor, rect: wr });
+                }
+            }
+        } else if umsg == WM_EXITSIZEMOVE {
+            if let Ok(mut anchors) = drag_anchors().lock() {
+                anchors.remove(&(hwnd.0 as isize));
+            }
+        } else if umsg == WM_MOVING && lparam.0 != 0 {
             let rect = &mut *(lparam.0 as *mut RECT);
+            let w = rect.right - rect.left;
+            let h = rect.bottom - rect.top;
+
+            // Compute raw unsnapped position from drag start cursor so the window
+            // detaches cleanly once the user drags beyond the magnetic snap distance.
+            let mut cur_cursor = POINT::default();
+            if GetCursorPos(&mut cur_cursor).is_ok() {
+                let anchor = {
+                    let mut anchors = drag_anchors().lock().unwrap_or_else(|e| e.into_inner());
+                    *anchors.entry(hwnd.0 as isize).or_insert(DragAnchor {
+                        cursor: cur_cursor,
+                        rect: *rect,
+                    })
+                };
+                rect.left = anchor.rect.left + (cur_cursor.x - anchor.cursor.x);
+                rect.top = anchor.rect.top + (cur_cursor.y - anchor.cursor.y);
+                rect.right = rect.left + w;
+                rect.bottom = rect.top + h;
+            }
+
             apply_magnetic_edge_snap(hwnd, rect);
         } else if umsg == WM_WINDOWPOSCHANGING && !IN_ZORDER_UPDATE.load(Ordering::SeqCst) {
             let always_on_top = modes_map()
@@ -378,6 +422,9 @@ mod win_impl {
         } else if umsg == WM_NCDESTROY {
             if let Ok(mut m) = modes_map().lock() {
                 m.remove(&(hwnd.0 as isize));
+            }
+            if let Ok(mut anchors) = drag_anchors().lock() {
+                anchors.remove(&(hwnd.0 as isize));
             }
             let _ = RemoveWindowSubclass(hwnd, Some(desktop_subclass_proc), uid_subclass);
         }
