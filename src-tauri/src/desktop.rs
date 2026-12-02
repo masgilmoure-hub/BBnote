@@ -24,15 +24,19 @@ mod win_impl {
     use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
     use windows::Win32::UI::WindowsAndMessaging::{
         EnumWindows, FindWindowExW, FindWindowW, GetClassNameW, GetCursorPos, GetWindow,
-        GetWindowLongPtrW, GetWindowRect, IsIconic, IsWindow, IsWindowVisible, SetWindowLongPtrW,
-        SetWindowPos, EVENT_SYSTEM_FOREGROUND, GWL_EXSTYLE, GWLP_HWNDPARENT, GW_HWNDPREV,
-        HWND_NOTOPMOST, HWND_TOPMOST, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-        SWP_NOZORDER, WINDOWPOS, WINEVENT_OUTOFCONTEXT, WM_ENTERSIZEMOVE, WM_EXITSIZEMOVE,
-        WM_MOVING, WM_NCDESTROY, WM_WINDOWPOSCHANGING, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW,
-        WS_EX_TOPMOST,
+        GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, IsIconic, IsWindow,
+        IsWindowVisible, KillTimer, SetTimer, SetWindowLongPtrW, SetWindowPos, ShowWindow,
+        EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MINIMIZEEND, EVENT_SYSTEM_MINIMIZESTART,
+        GWL_EXSTYLE, GWLP_HWNDPARENT, GWL_STYLE, GW_HWNDNEXT, GW_HWNDPREV, HWND_NOTOPMOST,
+        HWND_TOPMOST, SC_MINIMIZE, SIZE_MINIMIZED, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE,
+        SWP_NOSIZE, SWP_NOZORDER, SW_RESTORE, SW_SHOWNOACTIVATE, WINDOWPOS, WINEVENT_OUTOFCONTEXT,
+        WM_ENTERSIZEMOVE, WM_EXITSIZEMOVE, WM_MOVING, WM_NCDESTROY, WM_SIZE, WM_SYSCOMMAND,
+        WM_TIMER, WM_WINDOWPOSCHANGING, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+        WS_MINIMIZEBOX,
     };
 
     const SUBCLASS_ID: usize = 0xBB40_7E02;
+    const WATCHDOG_TIMER_ID: usize = 0xBB40_7E99;
 
     #[derive(Clone, Copy)]
     struct DragAnchor {
@@ -88,10 +92,16 @@ mod win_impl {
     unsafe fn has_visible_area(hwnd: HWND) -> bool {
         let mut r = RECT::default();
         if GetWindowRect(hwnd, &mut r).is_ok() {
-            (r.right - r.left) > 10 && (r.bottom - r.top) > 10
+            (r.right - r.left) > 40 && (r.bottom - r.top) > 40 && r.left > -10_000 && r.top > -10_000
         } else {
             false
         }
+    }
+
+    unsafe fn belongs_to_self_process(hwnd: HWND) -> bool {
+        let mut pid: u32 = 0;
+        GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        pid == std::process::id()
     }
 
     unsafe extern "system" fn enum_find_defview(hwnd: HWND, lparam: LPARAM) -> BOOL {
@@ -107,11 +117,6 @@ mod win_impl {
         BOOL(1)
     }
 
-    /// Locates the exact top-level shell window hosting desktop icons (`SHELLDLL_DefView`).
-    /// Searches `WorkerW` first (Wallpaper Engine / Win10 / Win11 23H2) before falling back
-    /// to `Progman` (Win11 24H2 or standard static wallpaper).
-    /// Because Wallpaper Engine always renders *behind* `SHELLDLL_DefView`, anchoring directly
-    /// above this host guarantees visibility over live wallpapers while staying below normal apps.
     unsafe fn find_desktop_icon_host() -> Option<HWND> {
         let mut found: Option<HWND> = None;
         let _ = EnumWindows(
@@ -131,42 +136,41 @@ mod win_impl {
 
     /// Computes the exact `hwndInsertAfter` handle that places a BBnote window immediately
     /// ABOVE the desktop icon layer (and above Wallpaper Engine), while remaining BELOW
-    /// all regular visible, non-minimized, non-cloaked application windows.
+    /// real visible application windows. Skips hidden helper/tool windows (such as Tao's
+    /// internal event target window) so we never slip behind invisible shells.
     unsafe fn compute_desktop_insert_after(self_hwnd: HWND) -> HWND {
         let Some(desktop_host) = find_desktop_icon_host() else {
             return HWND_NOTOPMOST;
         };
 
-        let own_keys: Vec<isize> = modes_map()
-            .lock()
-            .map(|m| m.keys().copied().collect())
-            .unwrap_or_default();
-
         let mut cur = GetWindow(desktop_host, GW_HWNDPREV).unwrap_or(HWND(std::ptr::null_mut()));
         let mut steps = 0;
         while !cur.0.is_null() && steps < 512 {
             steps += 1;
-            let cur_key = cur.0 as isize;
-            if cur_key != self_hwnd.0 as isize
-                && !own_keys.contains(&cur_key)
+            if cur != self_hwnd
+                && !belongs_to_self_process(cur)
                 && IsWindowVisible(cur).as_bool()
                 && !IsIconic(cur).as_bool()
                 && !is_cloaked(cur)
                 && has_visible_area(cur)
             {
-                let cls = window_class_name(cur);
-                let is_shell_bg = cls == "WorkerW"
-                    || cls == "Progman"
-                    || cls == "Shell_TrayWnd"
-                    || cls == "Shell_SecondaryTrayWnd";
-                if !is_shell_bg {
-                    let ex = GetWindowLongPtrW(cur, GWL_EXSTYLE);
-                    if (ex & WS_EX_TOPMOST.0 as isize) != 0 {
-                        return HWND_NOTOPMOST;
+                let ex = GetWindowLongPtrW(cur, GWL_EXSTYLE);
+                let is_tool = (ex & WS_EX_TOOLWINDOW.0 as isize) != 0;
+                if !is_tool {
+                    let cls = window_class_name(cur);
+                    let is_ignored = cls == "WorkerW"
+                        || cls == "Progman"
+                        || cls == "Shell_TrayWnd"
+                        || cls == "Shell_SecondaryTrayWnd"
+                        || cls == "Tao Thread Event Target"
+                        || cls == "Windows.UI.Core.CoreWindow"
+                        || cls == "EdgeUiInputTopWndClass";
+                    if !is_ignored {
+                        if (ex & WS_EX_TOPMOST.0 as isize) != 0 {
+                            return HWND_NOTOPMOST;
+                        }
+                        return cur;
                     }
-                    // Place BBnote directly BELOW this bottom-most real app window
-                    // (which is directly ABOVE desktop_host & Wallpaper Engine!)
-                    return cur;
                 }
             }
             cur = GetWindow(cur, GW_HWNDPREV).unwrap_or(HWND(std::ptr::null_mut()));
@@ -175,11 +179,39 @@ mod win_impl {
         HWND_NOTOPMOST
     }
 
-    unsafe fn place_above_desktop_now(hwnd: HWND) {
+    unsafe fn is_behind_desktop_host(hwnd: HWND) -> bool {
+        let Some(desktop_host) = find_desktop_icon_host() else {
+            return false;
+        };
+        let mut cur = GetWindow(desktop_host, GW_HWNDNEXT).unwrap_or(HWND(std::ptr::null_mut()));
+        let mut steps = 0;
+        while !cur.0.is_null() && steps < 256 {
+            steps += 1;
+            if cur == hwnd {
+                return true;
+            }
+            cur = GetWindow(cur, GW_HWNDNEXT).unwrap_or(HWND(std::ptr::null_mut()));
+        }
+        false
+    }
+
+    unsafe fn ensure_not_minimized(hwnd: HWND) {
+        if IsIconic(hwnd).as_bool() {
+            let _ = ShowWindow(hwnd, SW_RESTORE);
+            let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+        }
+    }
+
+    unsafe fn place_above_desktop_now(hwnd: HWND, force_top_of_normal: bool) {
         if !IsWindow(hwnd).as_bool() || !IsWindowVisible(hwnd).as_bool() {
             return;
         }
-        let insert_after = compute_desktop_insert_after(hwnd);
+        ensure_not_minimized(hwnd);
+        let insert_after = if force_top_of_normal {
+            HWND_NOTOPMOST
+        } else {
+            compute_desktop_insert_after(hwnd)
+        };
         IN_ZORDER_UPDATE.store(true, Ordering::SeqCst);
         let _ = SetWindowPos(
             hwnd,
@@ -193,30 +225,7 @@ mod win_impl {
         IN_ZORDER_UPDATE.store(false, Ordering::SeqCst);
     }
 
-    /// Global WinEvent hook: when Explorer brings the desktop (`Progman` / `WorkerW` /
-    /// `SHELLDLL_DefView`) to the foreground (e.g. pressing `Win + D` Show Desktop),
-    /// immediately position all desktop-mode BBnote widgets above the desktop & Wallpaper Engine.
-    unsafe extern "system" fn foreground_event_proc(
-        _hook: HWINEVENTHOOK,
-        _event: u32,
-        hwnd: HWND,
-        _id_object: i32,
-        _id_child: i32,
-        _thread: u32,
-        _time: u32,
-    ) {
-        if hwnd.0.is_null() {
-            return;
-        }
-        let cls = window_class_name(hwnd);
-        let is_desktop_focus = cls == "Progman"
-            || cls == "WorkerW"
-            || cls == "SHELLDLL_DefView"
-            || cls == "SysListView32";
-        if !is_desktop_focus {
-            return;
-        }
-
+    fn restore_all_desktop_widgets(force_top_of_normal: bool) {
         let desktop_windows: Vec<isize> = modes_map()
             .lock()
             .map(|m| {
@@ -227,29 +236,74 @@ mod win_impl {
             })
             .unwrap_or_default();
 
-        for key in desktop_windows {
-            let h = HWND(key as *mut c_void);
-            place_above_desktop_now(h);
+        unsafe {
+            for key in desktop_windows {
+                let h = HWND(key as *mut c_void);
+                place_above_desktop_now(h, force_top_of_normal);
+            }
         }
     }
 
-    fn ensure_foreground_hook() {
+    /// Global WinEvent hook: handles Win+D Show Desktop (both foreground switch to Progman/WorkerW
+    /// AND Win+D global minimize sweeps) so BBnote widgets NEVER vanish or get buried behind desktop.
+    unsafe extern "system" fn shell_event_proc(
+        _hook: HWINEVENTHOOK,
+        event: u32,
+        hwnd: HWND,
+        _id_object: i32,
+        _id_child: i32,
+        _thread: u32,
+        _time: u32,
+    ) {
+        if event == EVENT_SYSTEM_MINIMIZESTART || event == EVENT_SYSTEM_MINIMIZEEND {
+            if !hwnd.0.is_null() && belongs_to_self_process(hwnd) {
+                ensure_not_minimized(hwnd);
+                place_above_desktop_now(hwnd, false);
+            }
+            return;
+        }
+
+        if event == EVENT_SYSTEM_FOREGROUND && !hwnd.0.is_null() {
+            let cls = window_class_name(hwnd);
+            let is_desktop_focus = cls == "Progman"
+                || cls == "WorkerW"
+                || cls == "SHELLDLL_DefView"
+                || cls == "SysListView32";
+            if is_desktop_focus {
+                restore_all_desktop_widgets(true);
+            }
+        }
+    }
+
+    fn ensure_shell_hooks() {
         HOOK_INIT.call_once(|| unsafe {
-            let hook = SetWinEventHook(
+            let h1 = SetWinEventHook(
                 EVENT_SYSTEM_FOREGROUND,
                 EVENT_SYSTEM_FOREGROUND,
                 None,
-                Some(foreground_event_proc),
+                Some(shell_event_proc),
                 0,
                 0,
                 WINEVENT_OUTOFCONTEXT,
             );
-            debug_log(&format!("SetWinEventHook installed: {:?}", !hook.is_invalid()));
+            let h2 = SetWinEventHook(
+                EVENT_SYSTEM_MINIMIZESTART,
+                EVENT_SYSTEM_MINIMIZEEND,
+                None,
+                Some(shell_event_proc),
+                0,
+                0,
+                WINEVENT_OUTOFCONTEXT,
+            );
+            debug_log(&format!(
+                "Shell hooks installed: fg={:?}, min={:?}",
+                !h1.is_invalid(),
+                !h2.is_invalid()
+            ));
         });
     }
 
     unsafe fn apply_magnetic_edge_snap(hwnd: HWND, rect: &mut RECT) {
-        // Hold Ctrl while dragging to temporarily bypass magnetic snapping for pixel-level positioning
         if (GetAsyncKeyState(VK_CONTROL.0 as i32) as u16 & 0x8000) != 0 {
             return;
         }
@@ -268,7 +322,6 @@ mod win_impl {
         let mut snapped_x = false;
         let mut snapped_y = false;
 
-        // 1. Snap to current monitor's desktop work area edges (respects taskbar & multi-monitor)
         let hmon = MonitorFromRect(rect as *const RECT, MONITOR_DEFAULTTONEAREST);
         if !hmon.is_invalid() {
             let mut mi = MONITORINFO {
@@ -299,7 +352,6 @@ mod win_impl {
             }
         }
 
-        // 2. Also snap neatly to sibling BBnote window edges for effortless tidy alignment
         let self_key = hwnd.0 as isize;
         let peers: Vec<isize> = modes_map()
             .lock()
@@ -371,7 +423,26 @@ mod win_impl {
         uid_subclass: usize,
         _dw_ref_data: usize,
     ) -> LRESULT {
-        if umsg == WM_ENTERSIZEMOVE {
+        if umsg == WM_TIMER && wparam.0 == WATCHDOG_TIMER_ID {
+            let always_on_top = modes_map()
+                .lock()
+                .ok()
+                .and_then(|m| m.get(&(hwnd.0 as isize)).copied())
+                .unwrap_or(false);
+            if !always_on_top && IsWindowVisible(hwnd).as_bool() {
+                if IsIconic(hwnd).as_bool() || is_behind_desktop_host(hwnd) {
+                    place_above_desktop_now(hwnd, false);
+                }
+            }
+            return LRESULT(0);
+        } else if umsg == WM_SYSCOMMAND && ((wparam.0 & 0xFFF0) == SC_MINIMIZE as usize) {
+            // Desktop widgets should never minimize on Win+D or minimize commands
+            return LRESULT(0);
+        } else if umsg == WM_SIZE && wparam.0 == SIZE_MINIMIZED as usize {
+            ensure_not_minimized(hwnd);
+            place_above_desktop_now(hwnd, false);
+            return LRESULT(0);
+        } else if umsg == WM_ENTERSIZEMOVE {
             let mut cursor = POINT::default();
             let mut wr = RECT::default();
             if GetCursorPos(&mut cursor).is_ok() && GetWindowRect(hwnd, &mut wr).is_ok() {
@@ -388,8 +459,6 @@ mod win_impl {
             let w = rect.right - rect.left;
             let h = rect.bottom - rect.top;
 
-            // Compute raw unsnapped position from drag start cursor so the window
-            // detaches cleanly once the user drags beyond the magnetic snap distance.
             let mut cur_cursor = POINT::default();
             if GetCursorPos(&mut cur_cursor).is_ok() {
                 let anchor = {
@@ -420,6 +489,7 @@ mod win_impl {
                 }
             }
         } else if umsg == WM_NCDESTROY {
+            let _ = KillTimer(hwnd, WATCHDOG_TIMER_ID);
             if let Ok(mut m) = modes_map().lock() {
                 m.remove(&(hwnd.0 as isize));
             }
@@ -439,7 +509,7 @@ mod win_impl {
         let hwnd = HWND(raw_hwnd.0 as *mut c_void);
         let key = hwnd.0 as isize;
 
-        ensure_foreground_hook();
+        ensure_shell_hooks();
 
         let already_registered = {
             let mut map = modes_map().lock().unwrap_or_else(|e| e.into_inner());
@@ -449,10 +519,16 @@ mod win_impl {
         };
 
         unsafe {
-            // Ensure no stale cross-process owner traps us behind Wallpaper Engine
             SetWindowLongPtrW(hwnd, GWLP_HWNDPARENT, 0);
 
-            // Hide from Taskbar & Alt+Tab (also prevents Win+D minimization)
+            // Remove WS_MINIMIZEBOX so Windows Shell Win+D skips minimizing this widget
+            let style = GetWindowLongPtrW(hwnd, GWL_STYLE);
+            let new_base_style = style & !(WS_MINIMIZEBOX.0 as isize);
+            if new_base_style != style {
+                SetWindowLongPtrW(hwnd, GWL_STYLE, new_base_style);
+            }
+
+            // Hide from Taskbar & Alt+Tab
             let ex_style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
             let new_style =
                 (ex_style | WS_EX_TOOLWINDOW.0 as isize) & !(WS_EX_APPWINDOW.0 as isize);
@@ -460,7 +536,6 @@ mod win_impl {
                 SetWindowLongPtrW(hwnd, GWL_EXSTYLE, new_style);
             }
 
-            // Exclude from Aero Peek wireframe hiding
             let exclude_peek: BOOL = BOOL(1);
             let _ = DwmSetWindowAttribute(
                 hwnd,
@@ -469,7 +544,6 @@ mod win_impl {
                 std::mem::size_of::<BOOL>() as u32,
             );
 
-            // Request clean native rounded corners on Windows 11
             let corner_pref = DWMWCP_ROUND;
             let _ = DwmSetWindowAttribute(
                 hwnd,
@@ -480,7 +554,10 @@ mod win_impl {
 
             if !already_registered {
                 let _ = SetWindowSubclass(hwnd, Some(desktop_subclass_proc), SUBCLASS_ID, 0);
+                let _ = SetTimer(hwnd, WATCHDOG_TIMER_ID, 280, None);
             }
+
+            ensure_not_minimized(hwnd);
 
             IN_ZORDER_UPDATE.store(true, Ordering::SeqCst);
             if always_on_top {
@@ -502,14 +579,18 @@ mod win_impl {
                 } else {
                     "HWND_NOTOPMOST".to_string()
                 };
+                let mut r = RECT::default();
+                let _ = GetWindowRect(hwnd, &mut r);
                 debug_log(&format!(
-                    "win={} hwnd={:?} visible={} host={:?}[{}] insert_after={:?}[{}]",
+                    "win={} vis={} iconic={} rect=({},{},{},{}) host=[{}] after=[{}]",
                     window.label(),
-                    hwnd.0,
                     IsWindowVisible(hwnd).as_bool(),
-                    host.map(|h| h.0),
+                    IsIconic(hwnd).as_bool(),
+                    r.left,
+                    r.top,
+                    r.right,
+                    r.bottom,
                     host_cls,
-                    insert_after.0,
                     after_cls
                 ));
                 let _ = SetWindowPos(
@@ -526,9 +607,33 @@ mod win_impl {
         }
     }
 
+    pub fn reveal_window_now(window: &WebviewWindow, always_on_top: bool) {
+        let Ok(raw_hwnd) = window.hwnd() else {
+            return;
+        };
+        let hwnd = HWND(raw_hwnd.0 as *mut c_void);
+        unsafe {
+            ensure_not_minimized(hwnd);
+            let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+            IN_ZORDER_UPDATE.store(true, Ordering::SeqCst);
+            let _ = SetWindowPos(
+                hwnd,
+                if always_on_top {
+                    HWND_TOPMOST
+                } else {
+                    HWND_NOTOPMOST
+                },
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+            );
+            IN_ZORDER_UPDATE.store(false, Ordering::SeqCst);
+        }
+    }
+
     pub fn apply_surface_blur(window: &WebviewWindow, _enabled: bool, _opacity: f64) {
-        // Keep pure WebView2 transparent compositing on Windows 10/11 so CSS opacity
-        // scales 100% linearly from 0% to 95% over Wallpaper Engine without DWM's fixed dark tint.
         let _ = window_vibrancy::clear_blur(window);
         let _ = window_vibrancy::clear_acrylic(window);
     }
@@ -541,6 +646,17 @@ pub fn configure_desktop_window(window: &WebviewWindow, always_on_top: bool) {
     #[cfg(not(target_os = "windows"))]
     {
         let _ = window.set_always_on_top(always_on_top);
+    }
+}
+
+pub fn reveal_desktop_window(window: &WebviewWindow, always_on_top: bool) {
+    #[cfg(target_os = "windows")]
+    win_impl::reveal_window_now(window, always_on_top);
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = window.show();
+        let _ = window.unminimize();
     }
 }
 

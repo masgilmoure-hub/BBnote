@@ -544,14 +544,16 @@ fn setup_tray(app: &AppHandle, ws: &WindowLocalState) -> tauri::Result<TrayHandl
                 let ws = state.storage.get_window_state();
                 if ws.todo_calendar_visible {
                     if let Some(w) = app.get_webview_window(WIN_TODO) {
+                        let _ = w.unminimize();
                         let _ = w.show();
-                        desktop::configure_desktop_window(&w, ws.todo_calendar_always_on_top);
+                        desktop::reveal_desktop_window(&w, ws.todo_calendar_always_on_top);
                     }
                 }
                 if ws.notes_visible {
                     if let Some(w) = app.get_webview_window(WIN_NOTES) {
+                        let _ = w.unminimize();
                         let _ = w.show();
-                        desktop::configure_desktop_window(&w, ws.notes_always_on_top);
+                        desktop::reveal_desktop_window(&w, ws.notes_always_on_top);
                     }
                 }
             }
