@@ -31,3 +31,21 @@ npm run tauri dev
 # 构建正式版 Windows 安装包 (.exe)
 npm run tauri build
 ```
+
+## 当前开发进度（2026-12-02）
+
+### 已完成
+- [x] Tauri v2 + React + TypeScript 双窗口架构（窗口 A「待办/可折叠日历」+ 窗口 B「独立便签」）
+- [x] Windows 桌面层嵌入（`GWLP_HWNDPARENT` 绑定桌面宿主 + Wallpaper Engine 兼容 + 隐藏任务栏 + 托盘管理 + 开机自启）
+- [x] 窗口四边与双窗互相磁吸（`WM_MOVING` + `WM_ENTERSIZEMOVE` 锚点脱离，按住 `Ctrl` 可临时取消吸附）
+- [x] 纯线性背景深浅调节（`0% ~ 95%` 防抖即时渲染）与字号切换
+- [x] 待办清单 / 归档、黄点置顶、悬停快捷圆钮、倒计时、自定义指针拖拽待办至日历排程、中间分隔线拖动调比例
+- [x] 日历 `Today`（日专注视图）/ `Week` / `Month` 切换、离线农历与法定 `休`/`班`、跨天色条、Windows 原生提醒通知
+- [x] 纯文本便签列表、窗内平滑编辑、网址自动识别可点击、多标签筛选与搜索
+- [x] 原子写入本地存储、自定义数据目录（适配 OneDrive / 坚果云监听热刷新）、一键备份/恢复
+
+### 下一步待做
+- [ ] 实机验收 `Win + D` 桌面常驻最终表现与其余细节手感微调
+- [ ] 清理开发阶段调试日志（`%TEMP%\bbnote-desktop.log`）
+- [ ] 执行 `npm run tauri build` 打包正式版 **小冰贴（BBnote）** Windows `.exe` 安装包
+
