@@ -27,12 +27,12 @@ mod win_impl {
         GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, IsIconic, IsWindow,
         IsWindowVisible, KillTimer, SetTimer, SetWindowLongPtrW, SetWindowPos, ShowWindow,
         EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MINIMIZEEND, EVENT_SYSTEM_MINIMIZESTART,
-        GWL_EXSTYLE, GWLP_HWNDPARENT, GWL_STYLE, GW_HWNDNEXT, GW_HWNDPREV, HWND_NOTOPMOST,
-        HWND_TOPMOST, SC_MINIMIZE, SIZE_MINIMIZED, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE,
-        SWP_NOSIZE, SWP_NOZORDER, SW_RESTORE, SW_SHOWNOACTIVATE, WINDOWPOS, WINEVENT_OUTOFCONTEXT,
-        WM_ENTERSIZEMOVE, WM_EXITSIZEMOVE, WM_MOVING, WM_NCDESTROY, WM_SIZE, WM_SYSCOMMAND,
-        WM_TIMER, WM_WINDOWPOSCHANGING, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
-        WS_MINIMIZEBOX,
+        GWL_EXSTYLE, GWLP_HWNDPARENT, GWL_STYLE, GW_HWNDNEXT, GW_HWNDPREV, GW_OWNER,
+        HWND_NOTOPMOST, HWND_TOPMOST, SC_MINIMIZE, SIZE_MINIMIZED, SWP_FRAMECHANGED,
+        SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_RESTORE, SW_SHOWNOACTIVATE,
+        WINDOWPOS, WINEVENT_OUTOFCONTEXT, WM_ENTERSIZEMOVE, WM_EXITSIZEMOVE, WM_MOVING,
+        WM_NCDESTROY, WM_SIZE, WM_SYSCOMMAND, WM_TIMER, WM_WINDOWPOSCHANGING, WS_EX_APPWINDOW,
+        WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_MINIMIZEBOX,
     };
 
     const SUBCLASS_ID: usize = 0xBB40_7E02;
@@ -202,11 +202,25 @@ mod win_impl {
         }
     }
 
+    /// Binds `GWLP_HWNDPARENT` (owner, not child) to the live desktop shell window hosting
+    /// `SHELLDLL_DefView` (`Progman` on Win11 24H2 or `WorkerW` on Win10).
+    /// Windows DWM keeps desktop-owned top-level windows visible right above the wallpaper
+    /// and icons across `Win + D` (Show Desktop) without minimizing or hiding them.
+    unsafe fn ensure_desktop_owner(hwnd: HWND) -> Option<HWND> {
+        let host = find_desktop_icon_host()?;
+        let cur_owner = GetWindow(hwnd, GW_OWNER).unwrap_or(HWND(std::ptr::null_mut()));
+        if cur_owner != host {
+            SetWindowLongPtrW(hwnd, GWLP_HWNDPARENT, host.0 as isize);
+        }
+        Some(host)
+    }
+
     unsafe fn place_above_desktop_now(hwnd: HWND, force_top_of_normal: bool) {
         if !IsWindow(hwnd).as_bool() || !IsWindowVisible(hwnd).as_bool() {
             return;
         }
         ensure_not_minimized(hwnd);
+        let _ = ensure_desktop_owner(hwnd);
         let insert_after = if force_top_of_normal {
             HWND_NOTOPMOST
         } else {
@@ -430,7 +444,14 @@ mod win_impl {
                 .and_then(|m| m.get(&(hwnd.0 as isize)).copied())
                 .unwrap_or(false);
             if !always_on_top && IsWindowVisible(hwnd).as_bool() {
-                if IsIconic(hwnd).as_bool() || is_behind_desktop_host(hwnd) {
+                let owner_changed = find_desktop_icon_host()
+                    .map(|host| {
+                        let cur_owner =
+                            GetWindow(hwnd, GW_OWNER).unwrap_or(HWND(std::ptr::null_mut()));
+                        cur_owner != host
+                    })
+                    .unwrap_or(false);
+                if owner_changed || IsIconic(hwnd).as_bool() || is_behind_desktop_host(hwnd) {
                     place_above_desktop_now(hwnd, false);
                 }
             }
@@ -519,8 +540,6 @@ mod win_impl {
         };
 
         unsafe {
-            SetWindowLongPtrW(hwnd, GWLP_HWNDPARENT, 0);
-
             // Remove WS_MINIMIZEBOX so Windows Shell Win+D skips minimizing this widget
             let style = GetWindowLongPtrW(hwnd, GWL_STYLE);
             let new_base_style = style & !(WS_MINIMIZEBOX.0 as isize);
@@ -561,6 +580,8 @@ mod win_impl {
 
             IN_ZORDER_UPDATE.store(true, Ordering::SeqCst);
             if always_on_top {
+                // Detach from desktop owner so pinned window can float above all apps
+                SetWindowLongPtrW(hwnd, GWLP_HWNDPARENT, 0);
                 let _ = SetWindowPos(
                     hwnd,
                     HWND_TOPMOST,
@@ -571,8 +592,11 @@ mod win_impl {
                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED,
                 );
             } else {
-                let host = find_desktop_icon_host();
+                // Bind owner to desktop shell host (Progman / WorkerW holding SHELLDLL_DefView)
+                // so Windows DWM keeps BBnote visible above desktop & Wallpaper Engine across Win+D!
+                let host = ensure_desktop_owner(hwnd);
                 let host_cls = host.map(|h| window_class_name(h)).unwrap_or_default();
+                let actual_owner = GetWindow(hwnd, GW_OWNER).unwrap_or(HWND(std::ptr::null_mut()));
                 let insert_after = compute_desktop_insert_after(hwnd);
                 let after_cls = if !insert_after.0.is_null() && insert_after != HWND_NOTOPMOST {
                     window_class_name(insert_after)
@@ -582,16 +606,18 @@ mod win_impl {
                 let mut r = RECT::default();
                 let _ = GetWindowRect(hwnd, &mut r);
                 debug_log(&format!(
-                    "win={} vis={} iconic={} rect=({},{},{},{}) host=[{}] after=[{}]",
+                    "win={} vis={} iconic={} owner={:?} host={:?}[{}] after=[{}] rect=({},{},{},{})",
                     window.label(),
                     IsWindowVisible(hwnd).as_bool(),
                     IsIconic(hwnd).as_bool(),
+                    actual_owner.0,
+                    host.map(|h| h.0),
+                    host_cls,
+                    after_cls,
                     r.left,
                     r.top,
                     r.right,
-                    r.bottom,
-                    host_cls,
-                    after_cls
+                    r.bottom
                 ));
                 let _ = SetWindowPos(
                     hwnd,
