@@ -526,13 +526,11 @@ mod win_impl {
         }
     }
 
-    pub fn apply_surface_blur(window: &WebviewWindow, enabled: bool, opacity: f64) {
-        if enabled && opacity > 0.005 {
-            let res = window_vibrancy::apply_blur(window, Some((14, 18, 26, 2)));
-            debug_log(&format!("apply_blur({}) => {:?}", window.label(), res));
-        } else {
-            let _ = window_vibrancy::clear_blur(window);
-        }
+    pub fn apply_surface_blur(window: &WebviewWindow, _enabled: bool, _opacity: f64) {
+        // Keep pure WebView2 transparent compositing on Windows 10/11 so CSS opacity
+        // scales 100% linearly from 0% to 95% over Wallpaper Engine without DWM's fixed dark tint.
+        let _ = window_vibrancy::clear_blur(window);
+        let _ = window_vibrancy::clear_acrylic(window);
     }
 }
 

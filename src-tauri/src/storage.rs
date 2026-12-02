@@ -59,8 +59,7 @@ impl StorageManager {
                 .ok()
                 .and_then(|s| serde_json::from_str(&s).ok())
                 .unwrap_or_default();
-            // Migrate v1 -> v2: disable Windows DWM blur by default for smooth 0%-95% linear opacity
-            if loaded.version < 2 {
+            if loaded.version < 2 || loaded.settings.blur_enabled {
                 loaded.version = 2;
                 loaded.settings.blur_enabled = false;
                 let _ = write_json_atomic(&data_file, &loaded);

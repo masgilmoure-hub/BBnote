@@ -445,11 +445,14 @@ export function NotesWindow() {
         dataDir={dataDir}
         isCustomDataDir={isCustomDataDir}
         autostartEnabled={autostartEnabled}
-        onUpdateSettings={(patch) =>
-          updateData((prev) => ({
-            ...prev,
-            settings: { ...prev.settings, ...patch },
-          }))
+        onUpdateSettings={(patch, debounceMs) =>
+          updateData(
+            (prev) => ({
+              ...prev,
+              settings: { ...prev.settings, ...patch },
+            }),
+            debounceMs ? { debounceMs } : undefined
+          )
         }
         onUpdateAutostart={updateAutostart}
         onChangeDataDir={updateDataDir}

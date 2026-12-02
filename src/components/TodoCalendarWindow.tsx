@@ -80,6 +80,17 @@ export function TodoCalendarWindow() {
   const [editingTodoId, setEditingTodoId] = useState<string | null>(null);
   const [editingTodoTitle, setEditingTodoTitle] = useState("");
   const [todoSidebarHidden, setTodoSidebarHidden] = useState(false);
+  const [todoPaneWidth, setTodoPaneWidth] = useState<number>(() => {
+    try {
+      const saved = Number(localStorage.getItem("bbnote.todoPaneWidth"));
+      if (Number.isFinite(saved) && saved >= 175 && saved <= 600) return saved;
+    } catch {
+      // ignore storage errors
+    }
+    return 256;
+  });
+  const [isResizingPane, setIsResizingPane] = useState(false);
+  const bodyRef = useRef<HTMLDivElement>(null);
 
   // Calendar view state
   const today = useMemo(() => new Date(), []);
@@ -172,12 +183,52 @@ export function TodoCalendarWindow() {
     [updateData]
   );
 
-  // Clean body class on unmount if drag was active
+  // Clean body class on unmount if drag or resize was active
   useEffect(() => {
     return () => {
-      document.body.classList.remove("is-bbnote-dragging");
+      document.body.classList.remove("is-bbnote-dragging", "is-bbnote-resizing");
     };
   }, []);
+
+  const beginPaneResize = useCallback(
+    (startEvent: React.PointerEvent) => {
+      if (startEvent.button !== 0 || todoSidebarHidden) return;
+      startEvent.preventDefault();
+      startEvent.stopPropagation();
+
+      const startX = startEvent.clientX;
+      const startWidth = todoPaneWidth;
+      let latestWidth = startWidth;
+      setIsResizingPane(true);
+      document.body.classList.add("is-bbnote-resizing");
+
+      const onMove = (ev: PointerEvent) => {
+        const containerW = bodyRef.current?.clientWidth || window.innerWidth;
+        const maxAllowed = Math.max(220, Math.min(containerW - 340, Math.round(containerW * 0.58)));
+        const nextW = Math.round(Math.max(175, Math.min(maxAllowed, startWidth + (ev.clientX - startX))));
+        latestWidth = nextW;
+        setTodoPaneWidth(nextW);
+      };
+
+      const finish = () => {
+        window.removeEventListener("pointermove", onMove);
+        window.removeEventListener("pointerup", finish);
+        window.removeEventListener("pointercancel", finish);
+        document.body.classList.remove("is-bbnote-resizing");
+        setIsResizingPane(false);
+        try {
+          localStorage.setItem("bbnote.todoPaneWidth", String(latestWidth));
+        } catch {
+          // ignore storage errors
+        }
+      };
+
+      window.addEventListener("pointermove", onMove);
+      window.addEventListener("pointerup", finish);
+      window.addEventListener("pointercancel", finish);
+    },
+    [todoPaneWidth, todoSidebarHidden]
+  );
 
   const beginPointerDrag = useCallback(
     (
@@ -469,9 +520,11 @@ export function TodoCalendarWindow() {
   return (
     <div className={`widget-shell ${locked ? "is-locked" : ""}`}>
       <div
+        ref={bodyRef}
         className={`todo-cal-body ${calendarExpanded ? "is-expanded" : ""} ${
           calendarExpanded && todoSidebarHidden ? "todo-hidden" : ""
         }`}
+        style={{ "--todo-pane-width": `${todoPaneWidth}px` } as React.CSSProperties}
       >
         {/* Left Column: Todo / Done */}
         <section className="todo-column" aria-label="待办清单">
@@ -714,14 +767,30 @@ export function TodoCalendarWindow() {
           )}
         </section>
 
-        {/* Collapsible nub between Todo & Calendar */}
+        {/* Draggable splitter + collapsible nub between Todo & Calendar */}
         {calendarExpanded && (
           <div className="sidebar-collapse-strip">
+            {!todoSidebarHidden && (
+              <div
+                className={`sidebar-resize-handle ${isResizingPane ? "is-resizing" : ""}`}
+                title="左右拖动调节待办与日历比例（双击恢复默认）"
+                onPointerDown={beginPaneResize}
+                onDoubleClick={() => {
+                  setTodoPaneWidth(256);
+                  try {
+                    localStorage.setItem("bbnote.todoPaneWidth", "256");
+                  } catch {
+                    // ignore
+                  }
+                }}
+              />
+            )}
             <button
               type="button"
               className="sidebar-toggle-nub"
               title={todoSidebarHidden ? "展开左侧待办栏" : "收起左侧待办栏"}
               aria-label={todoSidebarHidden ? "展开左侧待办栏" : "收起左侧待办栏"}
+              onPointerDown={(e) => e.stopPropagation()}
               onClick={() => setTodoSidebarHidden((h) => !h)}
             >
               {todoSidebarHidden ? <ChevronRight size={12} /> : <ChevronLeft size={12} />}
@@ -1007,11 +1076,14 @@ export function TodoCalendarWindow() {
         dataDir={dataDir}
         isCustomDataDir={isCustomDataDir}
         autostartEnabled={autostartEnabled}
-        onUpdateSettings={(patch) =>
-          updateData((prev) => ({
-            ...prev,
-            settings: { ...prev.settings, ...patch },
-          }))
+        onUpdateSettings={(patch, debounceMs) =>
+          updateData(
+            (prev) => ({
+              ...prev,
+              settings: { ...prev.settings, ...patch },
+            }),
+            debounceMs ? { debounceMs } : undefined
+          )
         }
         onUpdateAutostart={updateAutostart}
         onChangeDataDir={updateDataDir}

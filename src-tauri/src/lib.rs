@@ -146,7 +146,6 @@ fn save_data(
     data: BbnoteData,
 ) -> Result<BbnoteData, String> {
     let saved = state.storage.save_data(data)?;
-    apply_blur_all(&app, saved.settings.blur_enabled, saved.settings.opacity);
     let _ = app.emit("bbnote://data-updated", saved.clone());
     Ok(saved)
 }

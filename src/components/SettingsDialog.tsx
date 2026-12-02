@@ -14,7 +14,7 @@ interface SettingsDialogProps {
   dataDir: string;
   isCustomDataDir: boolean;
   autostartEnabled: boolean;
-  onUpdateSettings: (patch: Partial<AppSettings>) => void;
+  onUpdateSettings: (patch: Partial<AppSettings>, debounceMs?: number) => void;
   onUpdateAutostart: (enabled: boolean) => Promise<void>;
   onChangeDataDir: (dir: string | null) => Promise<void>;
   onExportBackup: (path: string) => Promise<void>;
@@ -195,7 +195,7 @@ export function SettingsDialog({
             step={1}
             value={Math.round(settings.opacity * 100)}
             onChange={(e) =>
-              onUpdateSettings({ opacity: Number(e.target.value) / 100 })
+              onUpdateSettings({ opacity: Number(e.target.value) / 100 }, 80)
             }
           />
           <div className="slider-scale-hints">
@@ -222,16 +222,8 @@ export function SettingsDialog({
           </div>
         </div>
 
-        {/* Blur + Autostart */}
+        {/* Autostart */}
         <div className="field-group">
-          <label className="toggle-row">
-            <span>Windows 系统磨砂（开启后底色会偏深）</span>
-            <input
-              type="checkbox"
-              checked={settings.blurEnabled}
-              onChange={(e) => onUpdateSettings({ blurEnabled: e.target.checked })}
-            />
-          </label>
           <label className="toggle-row">
             <span>开机自动启动小冰贴</span>
             <input

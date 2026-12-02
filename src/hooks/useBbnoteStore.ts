@@ -97,6 +97,9 @@ export function useBbnoteStore(onOpenSettingsRequested?: () => void) {
   const [loading, setLoading] = useState<boolean>(true);
   const dataRef = useRef<BbnoteData | null>(null);
   const settingsCbRef = useRef(onOpenSettingsRequested);
+  const saveSeqRef = useRef(0);
+  const debounceTimerRef = useRef<number | null>(null);
+  const suppressBroadcastUntilRef = useRef(0);
 
   useEffect(() => {
     settingsCbRef.current = onOpenSettingsRequested;
@@ -140,13 +143,18 @@ export function useBbnoteStore(onOpenSettingsRequested?: () => void) {
 
         unlisteners.push(
           await subscribeDataUpdated((next) => {
-            if (active) setData(next);
+            if (!active) return;
+            // Ignore echo broadcasts triggered by our own rapid slider drags
+            if (Date.now() < suppressBroadcastUntilRef.current) return;
+            dataRef.current = next;
+            setData(next);
           }),
           await subscribeWindowStateUpdated((ws) => {
             if (active) setWindowState(ws);
           }),
           await subscribeConfigUpdated((payload) => {
             if (!active) return;
+            dataRef.current = payload.data;
             setData(payload.data);
             setWindowState(payload.windowState);
             setDataDir(payload.dataDir);
@@ -165,26 +173,60 @@ export function useBbnoteStore(onOpenSettingsRequested?: () => void) {
     init();
     return () => {
       active = false;
+      if (debounceTimerRef.current !== null) {
+        window.clearTimeout(debounceTimerRef.current);
+      }
       unlisteners.forEach((fn) => fn());
     };
   }, []);
 
-  const updateData = useCallback(async (updater: (prev: BbnoteData) => BbnoteData) => {
-    const prev = dataRef.current;
-    if (!prev) return;
-    const next = updater(prev);
-    dataRef.current = next;
-    setData(next);
-    if (isTauriEnv()) {
-      try {
-        const saved = await persistData(next);
+  const flushPersist = useCallback(async (payload: BbnoteData, seq: number) => {
+    if (!isTauriEnv()) return;
+    try {
+      suppressBroadcastUntilRef.current = Date.now() + 260;
+      const saved = await persistData(payload);
+      // Only accept server response if no newer local edit superseded it
+      if (seq === saveSeqRef.current) {
         dataRef.current = saved;
         setData(saved);
-      } catch (err) {
-        console.error("Failed to save BBnote data:", err);
       }
+    } catch (err) {
+      console.error("Failed to save BBnote data:", err);
     }
   }, []);
+
+  const updateData = useCallback(
+    (updater: (prev: BbnoteData) => BbnoteData, options?: { debounceMs?: number }) => {
+      const prev = dataRef.current;
+      if (!prev) return;
+      const next = updater(prev);
+      dataRef.current = next;
+      setData(next);
+      // Apply visual tokens immediately on the same frame for 144fps slider smoothness
+      applyThemeTokens(next.settings.opacity, next.settings.fontSize);
+
+      const seq = ++saveSeqRef.current;
+      suppressBroadcastUntilRef.current = Date.now() + (options?.debounceMs ?? 0) + 260;
+
+      if (debounceTimerRef.current !== null) {
+        window.clearTimeout(debounceTimerRef.current);
+        debounceTimerRef.current = null;
+      }
+
+      const delay = options?.debounceMs ?? 0;
+      if (delay > 0) {
+        debounceTimerRef.current = window.setTimeout(() => {
+          debounceTimerRef.current = null;
+          if (dataRef.current) {
+            void flushPersist(dataRef.current, seq);
+          }
+        }, delay);
+      } else {
+        void flushPersist(next, seq);
+      }
+    },
+    [flushPersist]
+  );
 
   const toggleLock = useCallback(async (label: string, locked: boolean) => {
     if (!isTauriEnv()) {
