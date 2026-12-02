@@ -1,0 +1,33 @@
+[package]
+name = "bbnote"
+version = "0.1.0"
+description = "小冰贴 (BBnote) - Windows 极轻半透明桌面便签、待办与日历插件"
+authors = ["BBnote"]
+edition = "2021"
+
+[lib]
+name = "bbnote_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["tray-icon", "image-png"] }
+tauri-plugin-autostart = "2"
+tauri-plugin-dialog = "2"
+tauri-plugin-notification = "2"
+tauri-plugin-opener = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+notify = "6"
+chrono = { version = "0.4", features = ["serde"] }
+window-vibrancy = "0.6"
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.58", features = [
+    "Win32_Foundation",
+    "Win32_UI_WindowsAndMessaging",
+    "Win32_UI_Shell",
+    "Win32_Graphics_Dwm",
+] }

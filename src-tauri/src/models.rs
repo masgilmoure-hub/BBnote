@@ -1,0 +1,245 @@
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TodoItem {
+    pub id: String,
+    pub title: String,
+    pub done: bool,
+    #[serde(default)]
+    pub pinned: bool,
+    pub created_at: String,
+    pub updated_at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub completed_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_date: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end_date: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reminder_at: Option<String>,
+    #[serde(default)]
+    pub reminder_fired: bool,
+    #[serde(default)]
+    pub calendar_only: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NoteItem {
+    pub id: String,
+    pub title: String,
+    pub content: String,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    #[serde(default)]
+    pub pinned: bool,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppSettings {
+    #[serde(default = "default_opacity")]
+    pub opacity: f64,
+    #[serde(default = "default_font_size")]
+    pub font_size: String,
+    #[serde(default = "default_true")]
+    pub blur_enabled: bool,
+    #[serde(default)]
+    pub autostart: bool,
+}
+
+fn default_opacity() -> f64 {
+    0.66
+}
+
+fn default_font_size() -> String {
+    "md".to_string()
+}
+
+fn default_true() -> bool {
+    true
+}
+
+impl Default for AppSettings {
+    fn default() -> Self {
+        Self {
+            opacity: default_opacity(),
+            font_size: default_font_size(),
+            blur_enabled: true,
+            autostart: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BbnoteData {
+    #[serde(default = "default_version")]
+    pub version: u32,
+    #[serde(default)]
+    pub updated_at: String,
+    #[serde(default)]
+    pub todos: Vec<TodoItem>,
+    #[serde(default)]
+    pub notes: Vec<NoteItem>,
+    #[serde(default)]
+    pub settings: AppSettings,
+}
+
+fn default_version() -> u32 {
+    1
+}
+
+impl Default for BbnoteData {
+    fn default() -> Self {
+        let now = chrono::Local::now();
+        let today = now.format("%Y-%m-%d").to_string();
+        let tomorrow = (now + chrono::Duration::days(1))
+            .format("%Y-%m-%d")
+            .to_string();
+        let in_three_days = (now + chrono::Duration::days(3))
+            .format("%Y-%m-%d")
+            .to_string();
+        let in_five_days = (now + chrono::Duration::days(5))
+            .format("%Y-%m-%d")
+            .to_string();
+        let iso = now.to_rfc3339();
+        let display_time = now.format("%Y-%m-%d %H:%M:%S").to_string();
+
+        Self {
+            version: 1,
+            updated_at: iso.clone(),
+            todos: vec![
+                TodoItem {
+                    id: "welcome-1".to_string(),
+                    title: "欢迎使用小冰贴！按住左侧圆点拖到右侧日历试试排程".to_string(),
+                    done: false,
+                    pinned: true,
+                    created_at: iso.clone(),
+                    updated_at: iso.clone(),
+                    completed_at: None,
+                    start_date: Some(today.clone()),
+                    end_date: Some(today.clone()),
+                    color: Some("#F59E0B".to_string()),
+                    reminder_at: None,
+                    reminder_fired: false,
+                    calendar_only: false,
+                },
+                TodoItem {
+                    id: "welcome-2".to_string(),
+                    title: "双击日历任意日期格，可新建跨天彩色日程或定时提醒".to_string(),
+                    done: false,
+                    pinned: false,
+                    created_at: iso.clone(),
+                    updated_at: iso.clone(),
+                    completed_at: None,
+                    start_date: Some(tomorrow),
+                    end_date: None,
+                    color: Some("#3B82F6".to_string()),
+                    reminder_at: None,
+                    reminder_fired: false,
+                    calendar_only: false,
+                },
+                TodoItem {
+                    id: "welcome-3".to_string(),
+                    title: "跨天日程示例（可点击色条修改日期与颜色）".to_string(),
+                    done: false,
+                    pinned: false,
+                    created_at: iso.clone(),
+                    updated_at: iso.clone(),
+                    completed_at: None,
+                    start_date: Some(in_three_days),
+                    end_date: Some(in_five_days),
+                    color: Some("#F97316".to_string()),
+                    reminder_at: None,
+                    reminder_fired: false,
+                    calendar_only: false,
+                },
+            ],
+            notes: vec![NoteItem {
+                id: "note-welcome-1".to_string(),
+                title: "小冰贴使用小贴士".to_string(),
+                content: "1. 右上角小锁可锁定窗口位置与大小，防止误触。\n2. 按 Win+D 显示桌面时，小冰贴会贴在桌面底层常驻不隐藏。\n3. 在设置里可以把数据目录改到 OneDrive / 坚果云文件夹，实现跨电脑无感同步。\n4. 便签里的网址会自动识别，例如 https://github.com 按 Ctrl+点击即可打开。".to_string(),
+                tags: vec!["小贴士".to_string(), "入门".to_string()],
+                pinned: true,
+                created_at: display_time.clone(),
+                updated_at: display_time,
+            }],
+            settings: AppSettings::default(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WindowGeometry {
+    pub x: i32,
+    pub y: i32,
+    pub width: u32,
+    pub height: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WindowLocalState {
+    #[serde(default = "default_true")]
+    pub todo_calendar_visible: bool,
+    #[serde(default = "default_true")]
+    pub notes_visible: bool,
+    #[serde(default)]
+    pub todo_calendar_locked: bool,
+    #[serde(default)]
+    pub notes_locked: bool,
+    #[serde(default)]
+    pub todo_calendar_always_on_top: bool,
+    #[serde(default)]
+    pub notes_always_on_top: bool,
+    #[serde(default = "default_true")]
+    pub calendar_expanded: bool,
+    #[serde(default)]
+    pub todo_collapsed_bounds: Option<WindowGeometry>,
+    #[serde(default)]
+    pub todo_expanded_bounds: Option<WindowGeometry>,
+    #[serde(default)]
+    pub notes_bounds: Option<WindowGeometry>,
+}
+
+impl Default for WindowLocalState {
+    fn default() -> Self {
+        Self {
+            todo_calendar_visible: true,
+            notes_visible: true,
+            todo_calendar_locked: false,
+            notes_locked: false,
+            todo_calendar_always_on_top: false,
+            notes_always_on_top: false,
+            calendar_expanded: true,
+            todo_collapsed_bounds: None,
+            todo_expanded_bounds: None,
+            notes_bounds: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct LocalConfig {
+    #[serde(default)]
+    pub data_dir: Option<String>,
+    #[serde(default)]
+    pub windows: WindowLocalState,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BootstrapPayload {
+    pub data: BbnoteData,
+    pub window_state: WindowLocalState,
+    pub data_dir: String,
+    pub is_custom_data_dir: bool,
+}
