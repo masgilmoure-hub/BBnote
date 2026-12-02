@@ -47,14 +47,14 @@ pub struct AppSettings {
     pub opacity: f64,
     #[serde(default = "default_font_size")]
     pub font_size: String,
-    #[serde(default = "default_true")]
+    #[serde(default)]
     pub blur_enabled: bool,
     #[serde(default)]
     pub autostart: bool,
 }
 
 fn default_opacity() -> f64 {
-    0.66
+    0.48
 }
 
 fn default_font_size() -> String {
@@ -70,7 +70,7 @@ impl Default for AppSettings {
         Self {
             opacity: default_opacity(),
             font_size: default_font_size(),
-            blur_enabled: true,
+            blur_enabled: false,
             autostart: false,
         }
     }
@@ -92,7 +92,7 @@ pub struct BbnoteData {
 }
 
 fn default_version() -> u32 {
-    1
+    2
 }
 
 impl Default for BbnoteData {
@@ -112,7 +112,7 @@ impl Default for BbnoteData {
         let display_time = now.format("%Y-%m-%d %H:%M:%S").to_string();
 
         Self {
-            version: 1,
+            version: 2,
             updated_at: iso.clone(),
             todos: vec![
                 TodoItem {

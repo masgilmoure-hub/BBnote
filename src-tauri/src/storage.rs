@@ -55,10 +55,17 @@ impl StorageManager {
         let data_file = active_dir.join(DATA_FILE_NAME);
 
         let data: BbnoteData = if data_file.exists() {
-            fs::read_to_string(&data_file)
+            let mut loaded: BbnoteData = fs::read_to_string(&data_file)
                 .ok()
                 .and_then(|s| serde_json::from_str(&s).ok())
-                .unwrap_or_default()
+                .unwrap_or_default();
+            // Migrate v1 -> v2: disable Windows DWM blur by default for smooth 0%-95% linear opacity
+            if loaded.version < 2 {
+                loaded.version = 2;
+                loaded.settings.blur_enabled = false;
+                let _ = write_json_atomic(&data_file, &loaded);
+            }
+            loaded
         } else {
             let initial = BbnoteData::default();
             let _ = write_json_atomic(&data_file, &initial);
@@ -98,7 +105,7 @@ impl StorageManager {
     }
 
     pub fn save_data(&self, mut new_data: BbnoteData) -> Result<BbnoteData, String> {
-        new_data.version = 1;
+        new_data.version = 2;
         new_data.updated_at = chrono::Local::now().to_rfc3339();
 
         let dir = self.active_data_dir();

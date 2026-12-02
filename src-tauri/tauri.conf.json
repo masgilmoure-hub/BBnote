@@ -25,6 +25,7 @@
         "shadow": false,
         "skipTaskbar": true,
         "resizable": true,
+        "dragDropEnabled": false,
         "visible": false
       },
       {
@@ -40,6 +41,7 @@
         "shadow": false,
         "skipTaskbar": true,
         "resizable": true,
+        "dragDropEnabled": false,
         "visible": false
       }
     ],

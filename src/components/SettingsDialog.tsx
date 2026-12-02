@@ -184,7 +184,7 @@ export function SettingsDialog({
         {/* Opacity */}
         <div className="field-group">
           <label className="field-label" htmlFor="bb-opacity-slider">
-            <span>背景透明度（不透明浓度）</span>
+            <span>背景深浅</span>
             <span>{Math.round(settings.opacity * 100)}%</span>
           </label>
           <input
@@ -198,6 +198,11 @@ export function SettingsDialog({
               onUpdateSettings({ opacity: Number(e.target.value) / 100 })
             }
           />
+          <div className="slider-scale-hints">
+            <span>全透明</span>
+            <span>半透明</span>
+            <span>深色底</span>
+          </div>
         </div>
 
         {/* Font size */}
@@ -220,7 +225,7 @@ export function SettingsDialog({
         {/* Blur + Autostart */}
         <div className="field-group">
           <label className="toggle-row">
-            <span>背景磨砂模糊质感</span>
+            <span>Windows 系统磨砂（开启后底色会偏深）</span>
             <input
               type="checkbox"
               checked={settings.blurEnabled}

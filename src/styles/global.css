@@ -271,17 +271,56 @@ body,
 }
 
 .todo-bullet-handle {
-  width: 16px;
-  height: 20px;
+  width: 22px;
+  height: 22px;
+  margin-left: -3px;
   display: flex;
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
   cursor: grab;
+  touch-action: none;
 }
 
 .todo-bullet-handle:active {
   cursor: grabbing;
+}
+
+body.is-bbnote-dragging,
+body.is-bbnote-dragging * {
+  cursor: grabbing !important;
+  user-select: none !important;
+}
+
+.drag-ghost-pill {
+  position: fixed;
+  z-index: 9999;
+  pointer-events: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 240px;
+  padding: 5px 10px;
+  border-radius: 8px;
+  background: rgba(20, 25, 36, 0.92);
+  border: 1px solid rgba(251, 191, 36, 0.72);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.48);
+  color: #ffffff;
+  font-size: 12.5px;
+  font-weight: 500;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  text-shadow: none;
+}
+
+.slider-scale-hints {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11px;
+  color: var(--text-muted);
+  margin-top: -2px;
 }
 
 .todo-dot {

@@ -1,4 +1,4 @@
-import { useCallback, useId, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import {
   ArrowUp,
   Bell,
@@ -32,6 +32,25 @@ import { SettingsDialog } from "./SettingsDialog";
 
 type TodoTab = "todo" | "done";
 type CalendarViewMode = "month" | "week";
+
+interface ActiveDragState {
+  todoId: string;
+  title: string;
+  color: string;
+  x: number;
+  y: number;
+}
+
+function findDateKeyAtPoint(clientX: number, clientY: number): string | null {
+  const elements = document.elementsFromPoint(clientX, clientY);
+  for (const el of elements) {
+    const cell = (el as HTMLElement).closest?.("[data-date-key]") as HTMLElement | null;
+    if (cell?.dataset.dateKey) {
+      return cell.dataset.dateKey;
+    }
+  }
+  return null;
+}
 
 export function TodoCalendarWindow() {
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -70,9 +89,10 @@ export function TodoCalendarWindow() {
   const [calView, setCalView] = useState<CalendarViewMode>("month");
   const [pickerYear, setPickerYear] = useState(today.getFullYear());
 
-  // Drag & Drop state
-  const [draggingId, setDraggingId] = useState<string | null>(null);
+  // Custom Pointer-Event Drag & Drop state (immune to WebView2/Tauri HTML5 DnD blocks)
+  const [activeDrag, setActiveDrag] = useState<ActiveDragState | null>(null);
   const [dropDateKey, setDropDateKey] = useState<string | null>(null);
+  const suppressNextBarClickRef = useRef(false);
 
   // Event Dialog state
   const [eventDialogOpen, setEventDialogOpen] = useState(false);
@@ -81,6 +101,8 @@ export function TodoCalendarWindow() {
   const addInputRef = useRef<HTMLInputElement>(null);
   const monthPopoverId = useId();
   const monthPopoverRef = useRef<HTMLDivElement>(null);
+  const dataRef = useRef(data);
+  dataRef.current = data;
 
   const locked = windowState?.todoCalendarLocked ?? false;
   const alwaysOnTop = windowState?.todoCalendarAlwaysOnTop ?? false;
@@ -115,6 +137,132 @@ export function TodoCalendarWindow() {
     }
     return buildMonthGrid(viewYear, viewMonth, data.todos);
   }, [data, calendarExpanded, calView, viewYear, viewMonth, weekAnchorKey]);
+
+  const scheduleTodoOnDate = useCallback(
+    (id: string, targetDateKey: string) => {
+      const currentData = dataRef.current;
+      if (!currentData) return;
+      const item = currentData.todos.find((t) => t.id === id);
+      if (!item) return;
+
+      let spanDays = 0;
+      if (item.startDate && item.endDate && item.endDate > item.startDate) {
+        spanDays = diffDays(item.startDate, item.endDate);
+      }
+      const newEnd = spanDays > 0 ? addDaysToKey(targetDateKey, spanDays) : targetDateKey;
+      const now = new Date().toISOString();
+
+      updateData((prev) => ({
+        ...prev,
+        todos: prev.todos.map((t) =>
+          t.id === id
+            ? {
+                ...t,
+                startDate: targetDateKey,
+                endDate: newEnd,
+                color:
+                  t.color ||
+                  EVENT_COLORS[Math.abs(id.charCodeAt(id.length - 1)) % EVENT_COLORS.length].value,
+                updatedAt: now,
+              }
+            : t
+        ),
+      }));
+    },
+    [updateData]
+  );
+
+  // Clean body class on unmount if drag was active
+  useEffect(() => {
+    return () => {
+      document.body.classList.remove("is-bbnote-dragging");
+    };
+  }, []);
+
+  const beginPointerDrag = useCallback(
+    (
+      item: TodoItem,
+      startEvent: React.PointerEvent,
+      thresholdPx: number,
+      fromCalendarBar: boolean
+    ) => {
+      if (startEvent.button !== 0 || !calendarExpanded) return;
+      const startX = startEvent.clientX;
+      const startY = startEvent.clientY;
+      let started = false;
+      const pillColor =
+        item.color ||
+        (item.pinned
+          ? "#F59E0B"
+          : EVENT_COLORS[Math.abs(item.id.charCodeAt(item.id.length - 1)) % EVENT_COLORS.length]
+              .value);
+
+      const cleanup = () => {
+        window.removeEventListener("pointermove", onMove);
+        window.removeEventListener("pointerup", onUp);
+        window.removeEventListener("pointercancel", onCancel);
+        window.removeEventListener("keydown", onKeyDown);
+        document.body.classList.remove("is-bbnote-dragging");
+        setActiveDrag(null);
+        setDropDateKey(null);
+      };
+
+      const onMove = (ev: PointerEvent) => {
+        const dx = ev.clientX - startX;
+        const dy = ev.clientY - startY;
+        if (!started) {
+          if (Math.hypot(dx, dy) < thresholdPx) return;
+          started = true;
+          if (fromCalendarBar) {
+            suppressNextBarClickRef.current = true;
+          }
+          document.body.classList.add("is-bbnote-dragging");
+        }
+        setActiveDrag({
+          todoId: item.id,
+          title: item.title,
+          color: pillColor,
+          x: ev.clientX,
+          y: ev.clientY,
+        });
+        const hitDate = findDateKeyAtPoint(ev.clientX, ev.clientY);
+        setDropDateKey(hitDate);
+      };
+
+      const onUp = (ev: PointerEvent) => {
+        if (started) {
+          const hitDate = findDateKeyAtPoint(ev.clientX, ev.clientY);
+          if (hitDate) {
+            scheduleTodoOnDate(item.id, hitDate);
+          }
+          if (fromCalendarBar) {
+            setTimeout(() => {
+              suppressNextBarClickRef.current = false;
+            }, 60);
+          }
+        }
+        cleanup();
+      };
+
+      const onCancel = () => {
+        suppressNextBarClickRef.current = false;
+        cleanup();
+      };
+
+      const onKeyDown = (ev: KeyboardEvent) => {
+        if (ev.key === "Escape") {
+          suppressNextBarClickRef.current = false;
+          cleanup();
+        }
+      };
+
+      window.addEventListener("pointermove", onMove);
+      window.addEventListener("pointerup", onUp);
+      window.addEventListener("pointercancel", onCancel);
+      window.addEventListener("keydown", onKeyDown);
+    },
+    [calendarExpanded, scheduleTodoOnDate]
+  );
 
   const handleAddTodo = (e: React.FormEvent) => {
     e.preventDefault();
@@ -279,43 +427,6 @@ export function TodoCalendarWindow() {
     }
   };
 
-  // Drag & Drop onto calendar day cell
-  const handleDropOnDay = (targetDateKey: string, e: React.DragEvent) => {
-    e.preventDefault();
-    const id = e.dataTransfer.getData("text/bbnote-todo-id") || draggingId;
-    setDraggingId(null);
-    setDropDateKey(null);
-    if (!id || !data) return;
-
-    const item = data.todos.find((t) => t.id === id);
-    if (!item) return;
-
-    // Preserve multi-day span when dragging an existing scheduled item
-    let spanDays = 0;
-    if (item.startDate && item.endDate && item.endDate > item.startDate) {
-      spanDays = diffDays(item.startDate, item.endDate);
-    }
-    const newEnd = spanDays > 0 ? addDaysToKey(targetDateKey, spanDays) : targetDateKey;
-    const now = new Date().toISOString();
-
-    updateData((prev) => ({
-      ...prev,
-      todos: prev.todos.map((t) =>
-        t.id === id
-          ? {
-              ...t,
-              startDate: targetDateKey,
-              endDate: newEnd,
-              color:
-                t.color ||
-                EVENT_COLORS[Math.abs(id.charCodeAt(id.length - 1)) % EVENT_COLORS.length].value,
-              updatedAt: now,
-            }
-          : t
-      ),
-    }));
-  };
-
   const navigateCalendar = (delta: number) => {
     if (calView === "week") {
       const next = addDaysToKey(weekAnchorKey, delta * 7);
@@ -472,22 +583,13 @@ export function TodoCalendarWindow() {
               todoList.map((item) => {
                 const badge = getCountdownBadge(item.startDate, item.endDate, item.done);
                 const isEditing = editingTodoId === item.id;
+                const isDraggingThis = activeDrag?.todoId === item.id;
                 return (
                   <div
                     key={item.id}
                     className={`todo-row ${item.done ? "is-done" : ""} ${
-                      draggingId === item.id ? "is-dragging" : ""
+                      isDraggingThis ? "is-dragging" : ""
                     }`}
-                    draggable={!item.done && !isEditing}
-                    onDragStart={(e) => {
-                      setDraggingId(item.id);
-                      e.dataTransfer.setData("text/bbnote-todo-id", item.id);
-                      e.dataTransfer.effectAllowed = "move";
-                    }}
-                    onDragEnd={() => {
-                      setDraggingId(null);
-                      setDropDateKey(null);
-                    }}
                   >
                     <div
                       className="todo-bullet-handle"
@@ -496,12 +598,23 @@ export function TodoCalendarWindow() {
                           ? "按住圆点可拖动到右侧日历排程"
                           : undefined
                       }
+                      onPointerDown={(e) => {
+                        if (!item.done && !isEditing) {
+                          e.preventDefault();
+                          beginPointerDrag(item, e, 3, false);
+                        }
+                      }}
                     >
                       <span className={`todo-dot ${item.pinned ? "is-pinned" : ""}`} />
                     </div>
 
                     <div
                       className="todo-content"
+                      onPointerDown={(e) => {
+                        if (!item.done && !isEditing && calendarExpanded) {
+                          beginPointerDrag(item, e, 8, false);
+                        }
+                      }}
                       onDoubleClick={() => {
                         setEditingTodoId(item.id);
                         setEditingTodoTitle(item.title);
@@ -551,7 +664,11 @@ export function TodoCalendarWindow() {
                           aria-label={item.done ? "恢复至待办" : "标记完成"}
                           onClick={() => handleToggleDone(item.id)}
                         >
-                          {item.done ? <RotateCcw size={11} /> : <Check size={12} strokeWidth={2.8} />}
+                          {item.done ? (
+                            <RotateCcw size={11} />
+                          ) : (
+                            <Check size={12} strokeWidth={2.8} />
+                          )}
                         </button>
                         {!item.done && (
                           <>
@@ -773,30 +890,18 @@ export function TodoCalendarWindow() {
                     key={week.days[0].dateKey || wi}
                     className={`cal-week-row ${calView === "week" ? "is-week-view" : ""}`}
                   >
-                    {/* Background day cells (drop targets & double-click creators) */}
+                    {/* Background day cells (pointer drop targets & double-click creators) */}
                     <div className="cal-day-cells">
                       {week.days.map((day) => {
                         const isDrop = dropDateKey === day.dateKey;
                         return (
                           <div
                             key={day.dateKey}
+                            data-date-key={day.dateKey}
                             className={`cal-day-cell ${
                               !day.inCurrentMonth && calView === "month" ? "is-other-month" : ""
                             } ${day.isToday ? "is-today" : ""} ${isDrop ? "is-drop-target" : ""}`}
                             onDoubleClick={() => openNewCalendarEvent(day.dateKey)}
-                            onDragOver={(e) => {
-                              e.preventDefault();
-                              e.dataTransfer.dropEffect = "move";
-                              if (dropDateKey !== day.dateKey) {
-                                setDropDateKey(day.dateKey);
-                              }
-                            }}
-                            onDragLeave={() => {
-                              if (dropDateKey === day.dateKey) {
-                                setDropDateKey(null);
-                              }
-                            }}
-                            onDrop={(e) => handleDropOnDay(day.dateKey, e)}
                           >
                             <div className="cal-day-header">
                               <span className="cal-day-left">
@@ -842,18 +947,13 @@ export function TodoCalendarWindow() {
                               ? ` (提醒: ${seg.todo.reminderAt.replace("T", " ")})`
                               : ""
                           }`}
-                          draggable
-                          onDragStart={(e) => {
-                            setDraggingId(seg.todo.id);
-                            e.dataTransfer.setData("text/bbnote-todo-id", seg.todo.id);
-                            e.dataTransfer.effectAllowed = "move";
-                          }}
-                          onDragEnd={() => {
-                            setDraggingId(null);
-                            setDropDateKey(null);
+                          onPointerDown={(e) => {
+                            e.stopPropagation();
+                            beginPointerDrag(seg.todo, e, 5, true);
                           }}
                           onClick={(e) => {
                             e.stopPropagation();
+                            if (suppressNextBarClickRef.current) return;
                             openScheduleForTodo(seg.todo);
                           }}
                         >
@@ -869,6 +969,25 @@ export function TodoCalendarWindow() {
           </section>
         )}
       </div>
+
+      {/* Floating drag ghost pill */}
+      {activeDrag && (
+        <div
+          className="drag-ghost-pill"
+          style={{
+            left: activeDrag.x + 12,
+            top: activeDrag.y - 14,
+          }}
+        >
+          <span
+            className="todo-dot"
+            style={{ backgroundColor: activeDrag.color, flexShrink: 0 }}
+          />
+          <span style={{ overflow: "hidden", textOverflow: "ellipsis" }}>
+            {activeDrag.title}
+          </span>
+        </div>
+      )}
 
       {/* Event / Schedule Dialog */}
       <EventDialog

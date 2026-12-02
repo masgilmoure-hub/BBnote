@@ -357,7 +357,7 @@ mod win_impl {
     }
 
     pub fn apply_surface_blur(window: &WebviewWindow, enabled: bool, opacity: f64) {
-        if enabled && opacity >= 0.08 {
+        if enabled && opacity > 0.005 {
             let res = window_vibrancy::apply_blur(window, Some((14, 18, 26, 2)));
             debug_log(&format!("apply_blur({}) => {:?}", window.label(), res));
         } else {
