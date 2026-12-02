@@ -205,3 +205,39 @@ export function buildWeekRow(anchorDateKey: string, todos: TodoItem[]): WeekRowD
   const { segments, maxLanes } = layoutWeekSegments(days, scheduled);
   return { days, segments, maxLanes };
 }
+
+export interface SingleDayDetail extends CalendarDayInfo {
+  weekdayLabel: string;
+  lunarFullLabel: string;
+  items: TodoItem[];
+}
+
+export function buildSingleDayDetail(dateKey: string, todos: TodoItem[]): SingleDayDetail {
+  const todayKey = toDateKey(new Date());
+  const date = parseDateKey(dateKey);
+  const base = buildDayInfo(date, date.getMonth() + 1, todayKey);
+  const solar = Solar.fromYmd(base.year, base.month, base.day);
+  const lunar = solar.getLunar();
+  const weekdayIndex = (date.getDay() + 6) % 7;
+  const weekdayLabel = `星期${WEEKDAY_LABELS[weekdayIndex]}`;
+  const lunarFullLabel = `农历${lunar.getMonthInChinese()}月${lunar.getDayInChinese()}`;
+
+  const items = todos
+    .filter((t) => {
+      if (!t.startDate) return false;
+      const end = t.endDate && t.endDate >= t.startDate ? t.endDate : t.startDate;
+      return t.startDate <= dateKey && end >= dateKey;
+    })
+    .sort((a, b) => {
+      if (a.done !== b.done) return a.done ? 1 : -1;
+      if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
+      return (a.reminderAt || a.createdAt).localeCompare(b.reminderAt || b.createdAt);
+    });
+
+  return {
+    ...base,
+    weekdayLabel,
+    lunarFullLabel,
+    items,
+  };
+}

@@ -828,6 +828,133 @@ body.is-bbnote-resizing * {
   text-overflow: ellipsis;
 }
 
+/* Today / Single-Day Focus View */
+.cal-day-view {
+  flex: 1;
+  min-height: 0;
+  padding: 10px 14px 14px;
+  border-top: 1px solid var(--hairline);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  transition: background-color 120ms ease, box-shadow 120ms ease;
+}
+
+.cal-day-view.is-drop-target {
+  background: rgba(251, 191, 36, 0.14);
+  box-shadow: inset 0 0 0 1.5px rgba(251, 191, 36, 0.72);
+}
+
+.day-view-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--hairline);
+}
+
+.day-view-date-info {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.day-view-main-row {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.day-view-big-date {
+  font-size: calc(var(--base-font-size) * 1.45);
+  font-weight: 700;
+  color: #ffffff;
+}
+
+.day-view-weekday {
+  font-size: calc(var(--base-font-size) * 0.96);
+  color: var(--text-secondary);
+}
+
+.day-view-today-tag {
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: rgba(56, 189, 248, 0.2);
+  border: 1px solid rgba(56, 189, 248, 0.55);
+  color: #7dd3fc;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.day-view-sub-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: calc(var(--base-font-size) * 0.85);
+  color: var(--text-muted);
+}
+
+.day-view-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.day-event-card {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 11px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease;
+}
+
+.day-event-card:hover {
+  background: rgba(255, 255, 255, 0.11);
+  border-color: rgba(255, 255, 255, 0.18);
+}
+
+.day-event-card.is-done {
+  opacity: 0.55;
+}
+
+.day-event-card.is-done .day-event-title {
+  text-decoration: line-through;
+}
+
+.day-event-accent {
+  width: 4px;
+  align-self: stretch;
+  border-radius: 999px;
+  flex-shrink: 0;
+}
+
+.day-event-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.day-event-title {
+  font-weight: 600;
+  color: var(--text-primary);
+  word-break: break-word;
+}
+
+.day-event-meta {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: calc(var(--base-font-size) * 0.8);
+  color: var(--text-secondary);
+}
+
 /* ========================
    Window B: Notes Widget
    ======================== */

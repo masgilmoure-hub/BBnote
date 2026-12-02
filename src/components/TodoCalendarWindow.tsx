@@ -22,6 +22,7 @@ import { useBbnoteStore } from "../hooks/useBbnoteStore";
 import { EVENT_COLORS, type TodoItem } from "../types/bbnote";
 import {
   buildMonthGrid,
+  buildSingleDayDetail,
   buildWeekRow,
   WEEKDAY_LABELS,
   type WeekRowData,
@@ -31,7 +32,7 @@ import { EventDialog, todoToDraft, type EventDraft } from "./EventDialog";
 import { SettingsDialog } from "./SettingsDialog";
 
 type TodoTab = "todo" | "done";
-type CalendarViewMode = "month" | "week";
+type CalendarViewMode = "day" | "week" | "month";
 
 interface ActiveDragState {
   todoId: string;
@@ -142,12 +143,17 @@ export function TodoCalendarWindow() {
   }, [data, activeTab]);
 
   const calendarWeeks: WeekRowData[] = useMemo(() => {
-    if (!data || !calendarExpanded) return [];
+    if (!data || !calendarExpanded || calView === "day") return [];
     if (calView === "week") {
       return [buildWeekRow(weekAnchorKey, data.todos)];
     }
     return buildMonthGrid(viewYear, viewMonth, data.todos);
   }, [data, calendarExpanded, calView, viewYear, viewMonth, weekAnchorKey]);
+
+  const singleDayDetail = useMemo(() => {
+    if (!data || !calendarExpanded || calView !== "day") return null;
+    return buildSingleDayDetail(weekAnchorKey, data.todos);
+  }, [data, calendarExpanded, calView, weekAnchorKey]);
 
   const scheduleTodoOnDate = useCallback(
     (id: string, targetDateKey: string) => {
@@ -479,6 +485,14 @@ export function TodoCalendarWindow() {
   };
 
   const navigateCalendar = (delta: number) => {
+    if (calView === "day") {
+      const next = addDaysToKey(weekAnchorKey, delta);
+      setWeekAnchorKey(next);
+      const [y, m] = next.split("-").map(Number);
+      setViewYear(y);
+      setViewMonth(m);
+      return;
+    }
     if (calView === "week") {
       const next = addDaysToKey(weekAnchorKey, delta * 7);
       setWeekAnchorKey(next);
@@ -494,9 +508,11 @@ export function TodoCalendarWindow() {
 
   const jumpToToday = () => {
     const now = new Date();
+    const todayKey = toDateKey(now);
     setViewYear(now.getFullYear());
     setViewMonth(now.getMonth() + 1);
-    setWeekAnchorKey(toDateKey(now));
+    setWeekAnchorKey(todayKey);
+    setCalView("day");
   };
 
   const switchToWeekView = () => {
@@ -809,7 +825,7 @@ export function TodoCalendarWindow() {
                 <button
                   type="button"
                   className="icon-btn"
-                  title={calView === "week" ? "上一周" : "上个月"}
+                  title={calView === "day" ? "前一天" : calView === "week" ? "上一周" : "上个月"}
                   aria-label="上一周期"
                   onClick={() => navigateCalendar(-1)}
                 >
@@ -818,7 +834,7 @@ export function TodoCalendarWindow() {
                 <button
                   type="button"
                   className="icon-btn"
-                  title={calView === "week" ? "下一周" : "下个月"}
+                  title={calView === "day" ? "后一天" : calView === "week" ? "下一周" : "下个月"}
                   aria-label="下一周期"
                   onClick={() => navigateCalendar(1)}
                 >
@@ -885,7 +901,11 @@ export function TodoCalendarWindow() {
 
               <div className="header-actions" style={{ gap: 6 }}>
                 <div className="cal-view-pills">
-                  <button type="button" className="cal-pill" onClick={jumpToToday}>
+                  <button
+                    type="button"
+                    className={`cal-pill ${calView === "day" ? "is-active" : ""}`}
+                    onClick={jumpToToday}
+                  >
                     Today
                   </button>
                   <button
@@ -943,98 +963,222 @@ export function TodoCalendarWindow() {
               </div>
             </header>
 
-            <div className="cal-weekdays">
-              {WEEKDAY_LABELS.map((w) => (
-                <div key={w} className="cal-weekday-cell">
-                  {w}
-                </div>
-              ))}
-            </div>
-
-            <div className="cal-grid-body">
-              {calendarWeeks.map((week, wi) => {
-                const visibleSegments = week.segments.filter((s) => s.lane < maxVisibleLanes);
-                return (
-                  <div
-                    key={week.days[0].dateKey || wi}
-                    className={`cal-week-row ${calView === "week" ? "is-week-view" : ""}`}
-                  >
-                    {/* Background day cells (pointer drop targets & double-click creators) */}
-                    <div className="cal-day-cells">
-                      {week.days.map((day) => {
-                        const isDrop = dropDateKey === day.dateKey;
-                        return (
-                          <div
-                            key={day.dateKey}
-                            data-date-key={day.dateKey}
-                            className={`cal-day-cell ${
-                              !day.inCurrentMonth && calView === "month" ? "is-other-month" : ""
-                            } ${day.isToday ? "is-today" : ""} ${isDrop ? "is-drop-target" : ""}`}
-                            onDoubleClick={() => openNewCalendarEvent(day.dateKey)}
-                          >
-                            <div className="cal-day-header">
-                              <span className="cal-day-left">
-                                <span className="cal-day-num">{day.day}</span>
-                                {day.holidayBadge && (
-                                  <span
-                                    className={`cal-holiday-badge ${
-                                      day.holidayBadge === "休" ? "is-rest" : "is-work"
-                                    }`}
-                                  >
-                                    {day.holidayBadge}
-                                  </span>
-                                )}
-                              </span>
-                              <span className="cal-lunar">{day.lunarLabel}</span>
-                            </div>
-
-                            {day.festivalTag && (
-                              <span className="cal-festival-tag" title={day.festivalTag}>
-                                {day.festivalTag}
-                              </span>
-                            )}
-                          </div>
-                        );
-                      })}
-                    </div>
-
-                    {/* Spanning colored event bars layer */}
-                    <div className="cal-bars-layer">
-                      {visibleSegments.map((seg) => (
-                        <div
-                          key={`${seg.todo.id}-${seg.startCol}`}
-                          className={`cal-event-bar ${seg.todo.done ? "is-done" : ""} ${
-                            seg.continuesLeft ? "continues-left" : ""
-                          } ${seg.continuesRight ? "continues-right" : ""}`}
-                          style={{
-                            gridColumn: `${seg.startCol + 1} / span ${seg.span}`,
-                            gridRow: seg.lane + 1,
-                            backgroundColor: seg.color,
-                          }}
-                          title={`${seg.todo.title}${
-                            seg.todo.reminderAt
-                              ? ` (提醒: ${seg.todo.reminderAt.replace("T", " ")})`
-                              : ""
+            {calView === "day" && singleDayDetail ? (
+              <div
+                data-date-key={singleDayDetail.dateKey}
+                className={`cal-day-view scroller ${
+                  dropDateKey === singleDayDetail.dateKey ? "is-drop-target" : ""
+                }`}
+                onDoubleClick={() => openNewCalendarEvent(singleDayDetail.dateKey)}
+              >
+                <div className="day-view-banner">
+                  <div className="day-view-date-info">
+                    <div className="day-view-main-row">
+                      <span className="day-view-big-date">
+                        {singleDayDetail.month}月{singleDayDetail.day}日
+                      </span>
+                      <span className="day-view-weekday">{singleDayDetail.weekdayLabel}</span>
+                      {singleDayDetail.isToday && (
+                        <span className="day-view-today-tag">今天</span>
+                      )}
+                      {singleDayDetail.holidayBadge && (
+                        <span
+                          className={`cal-holiday-badge ${
+                            singleDayDetail.holidayBadge === "休" ? "is-rest" : "is-work"
                           }`}
-                          onPointerDown={(e) => {
-                            e.stopPropagation();
-                            beginPointerDrag(seg.todo, e, 5, true);
-                          }}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            if (suppressNextBarClickRef.current) return;
-                            openScheduleForTodo(seg.todo);
-                          }}
                         >
-                          <span className="cal-event-dot" />
-                          <span className="cal-event-label">{seg.todo.title}</span>
-                        </div>
-                      ))}
+                          {singleDayDetail.holidayBadge}
+                        </span>
+                      )}
+                    </div>
+                    <div className="day-view-sub-row">
+                      <span>{singleDayDetail.lunarFullLabel}</span>
+                      {singleDayDetail.festivalTag && (
+                        <span className="cal-festival-tag" style={{ marginTop: 0 }}>
+                          {singleDayDetail.festivalTag}
+                        </span>
+                      )}
                     </div>
                   </div>
-                );
-              })}
-            </div>
+
+                  <div className="header-actions" style={{ gap: 6 }}>
+                    {!singleDayDetail.isToday && (
+                      <button
+                        type="button"
+                        className="btn-secondary"
+                        style={{ padding: "4px 10px", fontSize: 12 }}
+                        onClick={jumpToToday}
+                      >
+                        回到今天
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="btn-secondary"
+                      style={{ padding: "4px 10px", fontSize: 12 }}
+                      onClick={() => openNewCalendarEvent(singleDayDetail.dateKey)}
+                    >
+                      + 添加日程
+                    </button>
+                  </div>
+                </div>
+
+                <div className="day-view-list">
+                  {singleDayDetail.items.length === 0 ? (
+                    <div className="todo-empty">
+                      当天暂无日程安排
+                      <br />
+                      可从左侧按住圆点拖入待办，或双击此处快速新建
+                    </div>
+                  ) : (
+                    singleDayDetail.items.map((item) => {
+                      const barColor = item.color || (item.pinned ? "#F59E0B" : "#0EA5E9");
+                      const isMultiDay =
+                        item.startDate && item.endDate && item.endDate > item.startDate;
+                      return (
+                        <div
+                          key={item.id}
+                          className={`day-event-card ${item.done ? "is-done" : ""}`}
+                          onClick={() => openScheduleForTodo(item)}
+                        >
+                          <span
+                            className="day-event-accent"
+                            style={{ backgroundColor: barColor }}
+                          />
+                          <button
+                            type="button"
+                            className="circle-action act-done"
+                            style={{
+                              width: 19,
+                              height: 19,
+                              background: item.done ? "#22c55e" : "rgba(255,255,255,0.14)",
+                            }}
+                            title={item.done ? "恢复未完成" : "标记完成"}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              handleToggleDone(item.id);
+                            }}
+                          >
+                            <Check size={11} strokeWidth={2.8} />
+                          </button>
+                          <div className="day-event-body">
+                            <div className="day-event-title">{item.title}</div>
+                            <div className="day-event-meta">
+                              {isMultiDay && (
+                                <span>
+                                  {item.startDate?.slice(5)} ~ {item.endDate?.slice(5)}
+                                </span>
+                              )}
+                              {item.reminderAt && (
+                                <span className="reminder-mini" style={{ marginLeft: 0 }}>
+                                  <Bell size={11} />
+                                  {item.reminderAt.replace("T", " ")}
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })
+                  )}
+                </div>
+              </div>
+            ) : (
+              <>
+                <div className="cal-weekdays">
+                  {WEEKDAY_LABELS.map((w) => (
+                    <div key={w} className="cal-weekday-cell">
+                      {w}
+                    </div>
+                  ))}
+                </div>
+
+                <div className="cal-grid-body">
+                  {calendarWeeks.map((week, wi) => {
+                    const visibleSegments = week.segments.filter((s) => s.lane < maxVisibleLanes);
+                    return (
+                      <div
+                        key={week.days[0].dateKey || wi}
+                        className={`cal-week-row ${calView === "week" ? "is-week-view" : ""}`}
+                      >
+                        {/* Background day cells (pointer drop targets & double-click creators) */}
+                        <div className="cal-day-cells">
+                          {week.days.map((day) => {
+                            const isDrop = dropDateKey === day.dateKey;
+                            return (
+                              <div
+                                key={day.dateKey}
+                                data-date-key={day.dateKey}
+                                className={`cal-day-cell ${
+                                  !day.inCurrentMonth && calView === "month" ? "is-other-month" : ""
+                                } ${day.isToday ? "is-today" : ""} ${isDrop ? "is-drop-target" : ""}`}
+                                onDoubleClick={() => openNewCalendarEvent(day.dateKey)}
+                              >
+                                <div className="cal-day-header">
+                                  <span className="cal-day-left">
+                                    <span className="cal-day-num">{day.day}</span>
+                                    {day.holidayBadge && (
+                                      <span
+                                        className={`cal-holiday-badge ${
+                                          day.holidayBadge === "休" ? "is-rest" : "is-work"
+                                        }`}
+                                      >
+                                        {day.holidayBadge}
+                                      </span>
+                                    )}
+                                  </span>
+                                  <span className="cal-lunar">{day.lunarLabel}</span>
+                                </div>
+
+                                {day.festivalTag && (
+                                  <span className="cal-festival-tag" title={day.festivalTag}>
+                                    {day.festivalTag}
+                                  </span>
+                                )}
+                              </div>
+                            );
+                          })}
+                        </div>
+
+                        {/* Spanning colored event bars layer */}
+                        <div className="cal-bars-layer">
+                          {visibleSegments.map((seg) => (
+                            <div
+                              key={`${seg.todo.id}-${seg.startCol}`}
+                              className={`cal-event-bar ${seg.todo.done ? "is-done" : ""} ${
+                                seg.continuesLeft ? "continues-left" : ""
+                              } ${seg.continuesRight ? "continues-right" : ""}`}
+                              style={{
+                                gridColumn: `${seg.startCol + 1} / span ${seg.span}`,
+                                gridRow: seg.lane + 1,
+                                backgroundColor: seg.color,
+                              }}
+                              title={`${seg.todo.title}${
+                                seg.todo.reminderAt
+                                  ? ` (提醒: ${seg.todo.reminderAt.replace("T", " ")})`
+                                  : ""
+                              }`}
+                              onPointerDown={(e) => {
+                                e.stopPropagation();
+                                beginPointerDrag(seg.todo, e, 5, true);
+                              }}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                if (suppressNextBarClickRef.current) return;
+                                openScheduleForTodo(seg.todo);
+                              }}
+                            >
+                              <span className="cal-event-dot" />
+                              <span className="cal-event-label">{seg.todo.title}</span>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </>
+            )}
           </section>
         )}
       </div>
