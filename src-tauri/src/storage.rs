@@ -2,18 +2,21 @@ use crate::models::{BbnoteData, LocalConfig, WindowLocalState};
 use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager};
 
 pub const DATA_FILE_NAME: &str = "bbnote-data.json";
 const LOCAL_CONFIG_NAME: &str = "local-config.json";
+static TMP_FILE_SEQ: AtomicU64 = AtomicU64::new(1);
 
 pub struct StorageManager {
     config_path: PathBuf,
     default_data_dir: PathBuf,
     config: Mutex<LocalConfig>,
     data: Mutex<BbnoteData>,
+    io_lock: Mutex<()>,
     last_self_write: Mutex<Option<Instant>>,
     watcher: Mutex<Option<RecommendedWatcher>>,
 }
@@ -29,15 +32,19 @@ impl StorageManager {
             .app_config_dir()
             .map_err(|e| format!("无法获取应用配置目录: {e}"))?;
 
-        fs::create_dir_all(&app_data_dir)
-            .map_err(|e| format!("创建数据目录失败: {e}"))?;
+        Self::initialize_with_dirs(app_config_dir, app_data_dir.join("data"))
+    }
+
+    pub fn initialize_with_dirs(
+        app_config_dir: PathBuf,
+        default_data_dir: PathBuf,
+    ) -> Result<Arc<Self>, String> {
         fs::create_dir_all(&app_config_dir)
             .map_err(|e| format!("创建配置目录失败: {e}"))?;
-
-        let config_path = app_config_dir.join(LOCAL_CONFIG_NAME);
-        let default_data_dir = app_data_dir.join("data");
         fs::create_dir_all(&default_data_dir)
             .map_err(|e| format!("创建默认存储目录失败: {e}"))?;
+
+        let config_path = app_config_dir.join(LOCAL_CONFIG_NAME);
 
         let config: LocalConfig = if config_path.exists() {
             fs::read_to_string(&config_path)
@@ -76,6 +83,7 @@ impl StorageManager {
             default_data_dir,
             config: Mutex::new(config),
             data: Mutex::new(data),
+            io_lock: Mutex::new(()),
             last_self_write: Mutex::new(None),
             watcher: Mutex::new(None),
         }))
@@ -104,7 +112,9 @@ impl StorageManager {
     }
 
     pub fn save_data(&self, mut new_data: BbnoteData) -> Result<BbnoteData, String> {
+        let _io_guard = self.io_lock.lock().unwrap_or_else(|e| e.into_inner());
         new_data.version = 2;
+        new_data.settings.blur_enabled = false;
         new_data.updated_at = chrono::Local::now().to_rfc3339();
 
         let dir = self.active_data_dir();
@@ -129,6 +139,7 @@ impl StorageManager {
     where
         F: FnOnce(&mut WindowLocalState),
     {
+        let _io_guard = self.io_lock.lock().unwrap_or_else(|e| e.into_inner());
         let (cfg_clone, state_clone) = {
             let mut cfg = self.config.lock().unwrap_or_else(|e| e.into_inner());
             updater(&mut cfg.windows);
@@ -138,11 +149,8 @@ impl StorageManager {
         Ok(state_clone)
     }
 
-    pub fn change_data_dir(
-        self: &Arc<Self>,
-        app: &AppHandle,
-        new_dir: Option<String>,
-    ) -> Result<BbnoteData, String> {
+    pub fn switch_data_dir_core(&self, new_dir: Option<String>) -> Result<BbnoteData, String> {
+        let _io_guard = self.io_lock.lock().unwrap_or_else(|e| e.into_inner());
         let normalized = new_dir.and_then(|s| {
             let trimmed = s.trim().to_string();
             if trimmed.is_empty() {
@@ -167,8 +175,10 @@ impl StorageManager {
         let resulting_data = if target_file.exists() {
             let content = fs::read_to_string(&target_file)
                 .map_err(|e| format!("读取目标目录数据失败: {e}"))?;
-            let parsed: BbnoteData = serde_json::from_str(&content)
+            let mut parsed: BbnoteData = serde_json::from_str(&content)
                 .map_err(|e| format!("目标目录中的 bbnote-data.json 格式无效: {e}"))?;
+            parsed.version = 2;
+            parsed.settings.blur_enabled = false;
 
             // Save a safety backup of prior local data in default dir before switching
             let backup_name = format!(
@@ -198,11 +208,21 @@ impl StorageManager {
             *d = resulting_data.clone();
         }
 
+        Ok(resulting_data)
+    }
+
+    pub fn change_data_dir(
+        self: &Arc<Self>,
+        app: &AppHandle,
+        new_dir: Option<String>,
+    ) -> Result<BbnoteData, String> {
+        let resulting_data = self.switch_data_dir_core(new_dir)?;
         self.start_watcher(app.clone());
         Ok(resulting_data)
     }
 
     pub fn export_backup(&self, dest_path: &str) -> Result<(), String> {
+        let _io_guard = self.io_lock.lock().unwrap_or_else(|e| e.into_inner());
         let data = self.get_data();
         write_json_atomic(Path::new(dest_path), &data)
     }
@@ -213,11 +233,14 @@ impl StorageManager {
             serde_json::from_str(&raw).map_err(|e| format!("备份文件格式不正确: {e}"))?;
 
         // Keep an automatic safety snapshot before overwriting
-        let backup_name = format!(
-            "backup-before-import-{}.json",
-            chrono::Local::now().format("%Y%m%d-%H%M%S")
-        );
-        let _ = write_json_atomic(&self.default_data_dir.join(backup_name), &self.get_data());
+        {
+            let _io_guard = self.io_lock.lock().unwrap_or_else(|e| e.into_inner());
+            let backup_name = format!(
+                "backup-before-import-{}.json",
+                chrono::Local::now().format("%Y%m%d-%H%M%S")
+            );
+            let _ = write_json_atomic(&self.default_data_dir.join(backup_name), &self.get_data());
+        }
 
         self.save_data(parsed)
     }
@@ -260,7 +283,8 @@ impl StorageManager {
 
             let file_path = manager.active_data_dir().join(DATA_FILE_NAME);
             if let Ok(raw) = fs::read_to_string(&file_path) {
-                if let Ok(parsed) = serde_json::from_str::<BbnoteData>(&raw) {
+                if let Ok(mut parsed) = serde_json::from_str::<BbnoteData>(&raw) {
+                    parsed.settings.blur_enabled = false;
                     let changed = {
                         let mut cur = manager.data.lock().unwrap_or_else(|e| e.into_inner());
                         if cur.updated_at != parsed.updated_at {
@@ -301,18 +325,19 @@ fn write_json_atomic<T: serde::Serialize>(path: &Path, value: &T) -> Result<(), 
         fs::create_dir_all(parent).map_err(|e| format!("创建目录失败: {e}"))?;
     }
     let json = serde_json::to_string_pretty(value).map_err(|e| format!("序列化失败: {e}"))?;
+    let seq = TMP_FILE_SEQ.fetch_add(1, Ordering::Relaxed);
     let tmp_name = format!(
-        ".{}.{}.tmp",
+        ".{}.{}.{}.tmp",
         path.file_name().and_then(|n| n.to_str()).unwrap_or("data"),
-        std::process::id()
+        std::process::id(),
+        seq
     );
     let tmp_path = path.with_file_name(tmp_name);
 
     fs::write(&tmp_path, json.as_bytes()).map_err(|e| format!("写入临时文件失败: {e}"))?;
 
-    // On Windows, fs::rename fails if target exists in some older environments or when locked briefly by sync tools.
+    // On Windows, fs::rename can fail if target is momentarily locked by sync clients (OneDrive).
     if fs::rename(&tmp_path, path).is_err() {
-        // Fallback: replace directly with short retry for cloud sync lock contention
         let mut last_err = None;
         for _ in 0..3 {
             match fs::copy(&tmp_path, path) {
@@ -335,4 +360,161 @@ fn write_json_atomic<T: serde::Serialize>(path: &Path, value: &T) -> Result<(), 
         ));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::models::{NoteItem, TodoItem};
+
+    fn make_temp_root(tag: &str) -> PathBuf {
+        let p = std::env::temp_dir().join(format!(
+            "bbnote-test-{}-{}-{}",
+            tag,
+            std::process::id(),
+            TMP_FILE_SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = fs::remove_dir_all(&p);
+        fs::create_dir_all(&p).unwrap();
+        p
+    }
+
+    #[test]
+    fn test_initialize_migrates_v1_blur_and_preserves_content() {
+        let root = make_temp_root("migrate");
+        let cfg_dir = root.join("cfg");
+        let data_dir = root.join("data");
+        fs::create_dir_all(&data_dir).unwrap();
+
+        let v1_json = r#"{
+          "version": 1,
+          "updatedAt": "2026-12-01T10:00:00Z",
+          "todos": [],
+          "notes": [{
+            "id": "n1",
+            "title": "保留测试",
+            "content": "内容不能丢",
+            "tags": ["测试"],
+            "pinned": true,
+            "createdAt": "2026-12-01 10:00:00",
+            "updatedAt": "2026-12-01 10:00:00"
+          }],
+          "settings": { "opacity": 0.42, "fontSize": "lg", "blurEnabled": true, "autostart": false }
+        }"#;
+        fs::write(data_dir.join(DATA_FILE_NAME), v1_json).unwrap();
+
+        let mgr = StorageManager::initialize_with_dirs(cfg_dir, data_dir).unwrap();
+        let d = mgr.get_data();
+        assert_eq!(d.version, 2);
+        assert!(!d.settings.blur_enabled);
+        assert!((d.settings.opacity - 0.42).abs() < 1e-6);
+        assert_eq!(d.notes.len(), 1);
+        assert_eq!(d.notes[0].title, "保留测试");
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn test_concurrent_rapid_writes_never_corrupt_json() {
+        let root = make_temp_root("concurrent");
+        let mgr = StorageManager::initialize_with_dirs(root.join("cfg"), root.join("data")).unwrap();
+
+        let mut handles = Vec::new();
+        for t in 0..4 {
+            let m = Arc::clone(&mgr);
+            handles.push(std::thread::spawn(move || {
+                for i in 0..15 {
+                    let mut d = m.get_data();
+                    d.settings.opacity = ((t * 15 + i) % 95) as f64 / 100.0;
+                    d.todos.push(TodoItem {
+                        id: format!("t-{t}-{i}"),
+                        title: format!("并发测试 {t}-{i}"),
+                        done: false,
+                        pinned: false,
+                        created_at: "2026-12-03T11:00:00Z".to_string(),
+                        updated_at: "2026-12-03T11:00:00Z".to_string(),
+                        completed_at: None,
+                        start_date: None,
+                        end_date: None,
+                        color: None,
+                        reminder_at: None,
+                        reminder_fired: false,
+                        calendar_only: false,
+                    });
+                    m.save_data(d).unwrap();
+                }
+            }));
+        }
+        for h in handles {
+            h.join().unwrap();
+        }
+
+        // Verify disk JSON is valid and clean (no leftover .tmp files)
+        let raw = fs::read_to_string(mgr.active_data_dir().join(DATA_FILE_NAME)).unwrap();
+        let parsed: BbnoteData = serde_json::from_str(&raw).unwrap();
+        assert_eq!(parsed.version, 2);
+
+        let leftovers: Vec<_> = fs::read_dir(mgr.active_data_dir())
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
+            .collect();
+        assert!(leftovers.is_empty(), "leftover tmp files: {:?}", leftovers);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn test_switch_data_dir_sync_and_backup_restore() {
+        let root = make_temp_root("syncdir");
+        let default_data = root.join("data");
+        let cloud_empty = root.join("onedrive-new");
+        let cloud_existing = root.join("onedrive-other-pc");
+        fs::create_dir_all(&cloud_existing).unwrap();
+
+        let mgr = StorageManager::initialize_with_dirs(root.join("cfg"), default_data.clone()).unwrap();
+
+        // 1. Switch to an empty cloud folder -> copies current data there
+        let switched = mgr
+            .switch_data_dir_core(Some(cloud_empty.to_string_lossy().to_string()))
+            .unwrap();
+        assert!(mgr.is_custom_data_dir());
+        assert!(cloud_empty.join(DATA_FILE_NAME).exists());
+        assert_eq!(switched.notes.len(), mgr.get_data().notes.len());
+
+        // 2. Switch to another cloud folder that already has synced data from another PC
+        let mut remote_data = BbnoteData::default();
+        remote_data.notes = vec![NoteItem {
+            id: "remote-1".to_string(),
+            title: "另一台电脑的便签".to_string(),
+            content: "同步成功".to_string(),
+            tags: vec!["云端".to_string()],
+            pinned: false,
+            created_at: "2026-12-03 10:00:00".to_string(),
+            updated_at: "2026-12-03 10:00:00".to_string(),
+        }];
+        write_json_atomic(&cloud_existing.join(DATA_FILE_NAME), &remote_data).unwrap();
+
+        let loaded = mgr
+            .switch_data_dir_core(Some(cloud_existing.to_string_lossy().to_string()))
+            .unwrap();
+        assert_eq!(loaded.notes.len(), 1);
+        assert_eq!(loaded.notes[0].title, "另一台电脑的便签");
+
+        // 3. Export backup + reject invalid JSON backup without corrupting live data
+        let valid_bak = root.join("valid-backup.json");
+        mgr.export_backup(&valid_bak.to_string_lossy()).unwrap();
+        let bad_bak = root.join("bad-backup.json");
+        fs::write(&bad_bak, "{ broken json ").unwrap();
+        assert!(mgr.import_backup(&bad_bak.to_string_lossy()).is_err());
+        assert_eq!(mgr.get_data().notes[0].title, "另一台电脑的便签");
+
+        // 4. Reset back to default dir + import valid backup
+        mgr.switch_data_dir_core(None).unwrap();
+        assert!(!mgr.is_custom_data_dir());
+        let restored = mgr.import_backup(&valid_bak.to_string_lossy()).unwrap();
+        assert_eq!(restored.notes[0].title, "另一台电脑的便签");
+
+        let _ = fs::remove_dir_all(&root);
+    }
 }

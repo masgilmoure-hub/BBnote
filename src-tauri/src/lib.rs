@@ -389,6 +389,7 @@ fn toggle_window_visibility(app: &AppHandle, label: &str) {
     if let Ok(ws) = updated {
         if let Some(win) = app.get_webview_window(label) {
             if now_visible {
+                let _ = win.unminimize();
                 let _ = win.show();
                 let aot = if label == WIN_TODO {
                     ws.todo_calendar_always_on_top
@@ -423,28 +424,39 @@ fn toggle_lock_all(app: &AppHandle) {
     }
 }
 
+fn parse_reminder_datetime(raw: &str) -> Option<chrono::NaiveDateTime> {
+    let trimmed = raw.trim();
+    chrono::NaiveDateTime::parse_from_str(trimmed, "%Y-%m-%dT%H:%M")
+        .or_else(|_| chrono::NaiveDateTime::parse_from_str(trimmed, "%Y-%m-%dT%H:%M:%S"))
+        .ok()
+}
+
+fn collect_due_reminders(data: &mut BbnoteData, now: chrono::NaiveDateTime) -> Vec<String> {
+    let mut fired_titles: Vec<String> = Vec::new();
+    for todo in &mut data.todos {
+        if todo.done || todo.reminder_fired {
+            continue;
+        }
+        if let Some(rem) = &todo.reminder_at {
+            if let Some(dt) = parse_reminder_datetime(rem) {
+                let diff_secs = (now - dt).num_seconds();
+                // Fire if due now and not older than 24 hours
+                if diff_secs >= 0 && diff_secs < 86_400 {
+                    todo.reminder_fired = true;
+                    fired_titles.push(todo.title.clone());
+                }
+            }
+        }
+    }
+    fired_titles
+}
+
 fn spawn_reminder_loop(app: AppHandle, storage: Arc<StorageManager>) {
     std::thread::spawn(move || loop {
         std::thread::sleep(Duration::from_secs(15));
         let now = chrono::Local::now().naive_local();
         let mut data = storage.get_data();
-        let mut fired_titles: Vec<String> = Vec::new();
-
-        for todo in &mut data.todos {
-            if todo.done || todo.reminder_fired {
-                continue;
-            }
-            if let Some(rem) = &todo.reminder_at {
-                if let Ok(dt) = chrono::NaiveDateTime::parse_from_str(rem, "%Y-%m-%dT%H:%M") {
-                    let diff_secs = (now - dt).num_seconds();
-                    // Fire if due now and not older than 24 hours
-                    if diff_secs >= 0 && diff_secs < 86_400 {
-                        todo.reminder_fired = true;
-                        fired_titles.push(todo.title.clone());
-                    }
-                }
-            }
-        }
+        let fired_titles = collect_due_reminders(&mut data, now);
 
         if !fired_titles.is_empty() {
             if let Ok(saved) = storage.save_data(data) {
@@ -521,11 +533,26 @@ fn setup_tray(app: &AppHandle, ws: &WindowLocalState) -> tauri::Result<TrayHandl
                 let _ = apply_default_positions(app, &st);
             }
             "open_settings" => {
+                let st = app.state::<AppState>();
+                let updated = st.storage.update_window_state(|ws| {
+                    ws.todo_calendar_visible = true;
+                });
                 if let Some(win) = app.get_webview_window(WIN_TODO) {
+                    let aot = updated
+                        .as_ref()
+                        .map(|ws| ws.todo_calendar_always_on_top)
+                        .unwrap_or(false);
+                    let _ = win.unminimize();
                     let _ = win.show();
+                    desktop::reveal_desktop_window(&win, aot);
                     let _ = win.set_focus();
                 }
-                let _ = app.emit("bbnote://open-settings", ());
+                if let Ok(ws) = updated {
+                    st.sync_tray_checks(&ws);
+                    let _ = app.emit("bbnote://window-state-updated", ws);
+                }
+                // Only target Window A so NotesWindow does not open a duplicate Settings dialog
+                let _ = app.emit_to(WIN_TODO, "bbnote://open-settings", ());
             }
             "quit" => {
                 app.exit(0);
@@ -720,4 +747,70 @@ pub fn run() {
         ])
         .run(tauri::generate_context!())
         .expect("运行小冰贴 (BBnote) 失败");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::models::TodoItem;
+
+    fn sample_todo(id: &str, title: &str, reminder_at: Option<&str>, done: bool, fired: bool) -> TodoItem {
+        TodoItem {
+            id: id.to_string(),
+            title: title.to_string(),
+            done,
+            pinned: false,
+            created_at: "2026-12-03T08:00:00Z".to_string(),
+            updated_at: "2026-12-03T08:00:00Z".to_string(),
+            completed_at: None,
+            start_date: Some("2026-12-03".to_string()),
+            end_date: Some("2026-12-03".to_string()),
+            color: None,
+            reminder_at: reminder_at.map(|s| s.to_string()),
+            reminder_fired: fired,
+            calendar_only: false,
+        }
+    }
+
+    #[test]
+    fn test_reminder_due_window_boundaries() {
+        let now = chrono::NaiveDateTime::parse_from_str("2026-12-03T11:30:00", "%Y-%m-%dT%H:%M:%S")
+            .unwrap();
+        let mut data = BbnoteData::default();
+        data.todos = vec![
+            sample_todo("due-exact", "正点会议", Some("2026-12-03T11:30"), false, false),
+            sample_todo("due-with-sec", "带秒提醒", Some("2026-12-03T11:29:45"), false, false),
+            sample_todo("future", "未来一分钟", Some("2026-12-03T11:31"), false, false),
+            sample_todo("done-item", "已完成不提醒", Some("2026-12-03T11:00"), true, false),
+            sample_todo("already-fired", "已提醒过", Some("2026-12-03T11:00"), false, true),
+            sample_todo("stale-old", "超24小时旧提醒", Some("2026-12-01T10:00"), false, false),
+        ];
+
+        let fired = collect_due_reminders(&mut data, now);
+        assert_eq!(fired, vec!["正点会议", "带秒提醒"]);
+        assert!(data.todos[0].reminder_fired);
+        assert!(data.todos[1].reminder_fired);
+        assert!(!data.todos[2].reminder_fired);
+        assert!(!data.todos[3].reminder_fired);
+        assert!(!data.todos[5].reminder_fired);
+
+        // Second pass must NOT double-fire
+        let fired_again = collect_due_reminders(&mut data, now);
+        assert!(fired_again.is_empty());
+    }
+
+    #[test]
+    fn test_clamp_geometry_keeps_window_inside_work_area() {
+        let work = (0, 0, 1920, 1040);
+        let offscreen = WindowGeometry {
+            x: 3200,
+            y: -500,
+            width: 3000,
+            height: 2000,
+        };
+        let clamped = clamp_geometry_to_work_area(&offscreen, work);
+        assert!(clamped.x >= 4 && clamped.y >= 4);
+        assert!(clamped.x + clamped.width as i32 <= 1920);
+        assert!(clamped.y + clamped.height as i32 <= 1040);
+    }
 }

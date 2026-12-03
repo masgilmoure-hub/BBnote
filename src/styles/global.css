@@ -757,6 +757,28 @@ body.is-bbnote-resizing * {
   max-width: 100%;
 }
 
+.cal-overflow-more {
+  position: absolute;
+  right: 4px;
+  bottom: 2px;
+  z-index: 4;
+  border: none;
+  border-radius: 4px;
+  padding: 0 5px;
+  background: rgba(15, 23, 42, 0.78);
+  color: var(--amber);
+  font-family: inherit;
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 15px;
+  cursor: pointer;
+}
+
+.cal-overflow-more:hover {
+  background: rgba(251, 191, 36, 0.25);
+  color: #ffffff;
+}
+
 /* Spanning event bars layer over day cells */
 .cal-bars-layer {
   position: relative;
@@ -1278,6 +1300,12 @@ dialog.bb-dialog {
   text-shadow: none;
 }
 
+dialog.bb-dialog[open] {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
 dialog.bb-dialog:modal {
   overscroll-behavior: contain;
 }
@@ -1289,6 +1317,8 @@ dialog.bb-dialog::backdrop {
 }
 
 .dialog-inner {
+  flex: 1;
+  min-height: 0;
   padding: 16px;
   display: flex;
   flex-direction: column;

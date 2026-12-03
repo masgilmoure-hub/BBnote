@@ -195,6 +195,26 @@ export function useBbnoteStore(onOpenSettingsRequested?: () => void) {
     }
   }, []);
 
+  const flushPendingSave = useCallback(() => {
+    if (debounceTimerRef.current !== null) {
+      window.clearTimeout(debounceTimerRef.current);
+      debounceTimerRef.current = null;
+      if (dataRef.current) {
+        void flushPersist(dataRef.current, saveSeqRef.current);
+      }
+    }
+  }, [flushPersist]);
+
+  useEffect(() => {
+    const onUnload = () => flushPendingSave();
+    window.addEventListener("beforeunload", onUnload);
+    window.addEventListener("pagehide", onUnload);
+    return () => {
+      window.removeEventListener("beforeunload", onUnload);
+      window.removeEventListener("pagehide", onUnload);
+    };
+  }, [flushPendingSave]);
+
   const updateData = useCallback(
     (updater: (prev: BbnoteData) => BbnoteData, options?: { debounceMs?: number }) => {
       const prev = dataRef.current;
@@ -312,6 +332,7 @@ export function useBbnoteStore(onOpenSettingsRequested?: () => void) {
     autostartEnabled,
     loading,
     updateData,
+    flushPendingSave,
     toggleLock,
     toggleAlwaysOnTop,
     setCalendarExpanded,

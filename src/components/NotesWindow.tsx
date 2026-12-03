@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   ArrowLeft,
   ArrowUp,
@@ -16,16 +16,8 @@ import { openExternalUrl, startWindowDragging } from "../api/bridge";
 import { useBbnoteStore } from "../hooks/useBbnoteStore";
 import type { NoteItem } from "../types/bbnote";
 import { formatDisplayDateTime, generateId } from "../utils/date";
+import { extractUrls } from "../utils/url";
 import { SettingsDialog } from "./SettingsDialog";
-
-const URL_REGEX = /https?:\/\/[^\s<>"{}|\\^`[\]]+/gi;
-
-function extractUrls(text: string): string[] {
-  const matches = text.match(URL_REGEX);
-  if (!matches) return [];
-  const cleaned = matches.map((u) => u.replace(/[.,;:!?。，；：！？)）\]】]+$/, ""));
-  return Array.from(new Set(cleaned));
-}
 
 export function NotesWindow() {
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -39,6 +31,7 @@ export function NotesWindow() {
     autostartEnabled,
     loading,
     updateData,
+    flushPendingSave,
     toggleLock,
     toggleAlwaysOnTop,
     updateDataDir,
@@ -74,6 +67,13 @@ export function NotesWindow() {
     }
     return Array.from(set);
   }, [data]);
+
+  // Clear orphaned tag filter if the last note with that tag was deleted
+  useEffect(() => {
+    if (selectedTag && !allTags.includes(selectedTag)) {
+      setSelectedTag(null);
+    }
+  }, [selectedTag, allTags]);
 
   const filteredNotes = useMemo(() => {
     if (!data) return [];
@@ -122,14 +122,17 @@ export function NotesWindow() {
     setNewTagDraft("");
   };
 
-  const handleUpdateNote = (id: string, patch: Partial<NoteItem>) => {
+  const handleUpdateNote = (id: string, patch: Partial<NoteItem>, debounceMs = 0) => {
     const now = formatDisplayDateTime();
-    updateData((prev) => ({
-      ...prev,
-      notes: prev.notes.map((n) =>
-        n.id === id ? { ...n, ...patch, updatedAt: now } : n
-      ),
-    }));
+    updateData(
+      (prev) => ({
+        ...prev,
+        notes: prev.notes.map((n) =>
+          n.id === id ? { ...n, ...patch, updatedAt: now } : n
+        ),
+      }),
+      debounceMs > 0 ? { debounceMs } : undefined
+    );
   };
 
   const handleDeleteNote = (id: string) => {
@@ -143,12 +146,10 @@ export function NotesWindow() {
   };
 
   const handleCloseEditor = () => {
+    flushPendingSave();
     if (activeNote) {
-      const isEmpty =
-        !activeNote.title.trim() &&
-        !activeNote.content.trim() &&
-        activeNote.tags.length === 0;
-      if (isEmpty) {
+      const isBlankContent = !activeNote.title.trim() && !activeNote.content.trim();
+      if (isBlankContent) {
         handleDeleteNote(activeNote.id);
       }
     }
@@ -279,14 +280,16 @@ export function NotesWindow() {
             value={activeNote.title}
             placeholder="输入标题…"
             autoFocus={!activeNote.title}
-            onChange={(e) => handleUpdateNote(activeNote.id, { title: e.target.value })}
+            onChange={(e) => handleUpdateNote(activeNote.id, { title: e.target.value }, 180)}
+            onBlur={flushPendingSave}
           />
 
           <textarea
             className="note-content-area scroller"
             value={activeNote.content}
             placeholder="开始记录纯文本内容（网址会自动识别为可点击链接）…"
-            onChange={(e) => handleUpdateNote(activeNote.id, { content: e.target.value })}
+            onChange={(e) => handleUpdateNote(activeNote.id, { content: e.target.value }, 180)}
+            onBlur={flushPendingSave}
           />
 
           {detectedUrls.length > 0 && (

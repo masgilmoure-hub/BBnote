@@ -57,6 +57,7 @@ mod win_impl {
         DRAG_ANCHORS.get_or_init(|| Mutex::new(HashMap::new()))
     }
 
+    #[cfg(debug_assertions)]
     fn debug_log(msg: &str) {
         if let Ok(mut file) = OpenOptions::new()
             .create(true)
@@ -66,6 +67,9 @@ mod win_impl {
             let _ = writeln!(file, "[{}] {}", chrono::Local::now().format("%H:%M:%S"), msg);
         }
     }
+
+    #[cfg(not(debug_assertions))]
+    fn debug_log(_msg: &str) {}
 
     unsafe fn window_class_name(hwnd: HWND) -> String {
         let mut buf = [0u16; 128];

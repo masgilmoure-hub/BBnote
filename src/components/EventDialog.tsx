@@ -114,7 +114,7 @@ export function EventDialog({
       onClose={handleCloseEvent}
       {...({ closedby: "any" } as Record<string, string>)}
     >
-      <form className="dialog-inner" onSubmit={handleSubmit}>
+      <form className="dialog-inner scroller" onSubmit={handleSubmit}>
         <div className="dialog-header">
           <h1 id={titleId} className="dialog-title">
             {form.id ? "编辑排程与提醒" : "新建日历日程"}
@@ -160,7 +160,11 @@ export function EventDialog({
                 setForm((f) => ({
                   ...f,
                   startDate,
-                  endDate: !f.endDate || f.endDate < startDate ? startDate : f.endDate,
+                  endDate: !startDate
+                    ? ""
+                    : !f.endDate || f.endDate < startDate
+                      ? startDate
+                      : f.endDate,
                 }));
               }}
             />

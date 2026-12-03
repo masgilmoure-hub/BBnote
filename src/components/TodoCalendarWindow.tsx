@@ -93,13 +93,21 @@ export function TodoCalendarWindow() {
   const [isResizingPane, setIsResizingPane] = useState(false);
   const bodyRef = useRef<HTMLDivElement>(null);
 
-  // Calendar view state
-  const today = useMemo(() => new Date(), []);
-  const [viewYear, setViewYear] = useState(today.getFullYear());
-  const [viewMonth, setViewMonth] = useState(today.getMonth() + 1);
+  // Midnight-aware current date key so countdown pills and Today highlight stay fresh overnight
+  const [todayKey, setTodayKey] = useState(() => toDateKey(new Date()));
+  const [viewYear, setViewYear] = useState(() => new Date().getFullYear());
+  const [viewMonth, setViewMonth] = useState(() => new Date().getMonth() + 1);
   const [weekAnchorKey, setWeekAnchorKey] = useState(() => toDateKey(new Date()));
   const [calView, setCalView] = useState<CalendarViewMode>("month");
-  const [pickerYear, setPickerYear] = useState(today.getFullYear());
+  const [pickerYear, setPickerYear] = useState(() => new Date().getFullYear());
+
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      const nextKey = toDateKey(new Date());
+      setTodayKey((prev) => (prev === nextKey ? prev : nextKey));
+    }, 60_000);
+    return () => window.clearInterval(timer);
+  }, []);
 
   // Custom Pointer-Event Drag & Drop state (immune to WebView2/Tauri HTML5 DnD blocks)
   const [activeDrag, setActiveDrag] = useState<ActiveDragState | null>(null);
@@ -148,12 +156,12 @@ export function TodoCalendarWindow() {
       return [buildWeekRow(weekAnchorKey, data.todos)];
     }
     return buildMonthGrid(viewYear, viewMonth, data.todos);
-  }, [data, calendarExpanded, calView, viewYear, viewMonth, weekAnchorKey]);
+  }, [data, calendarExpanded, calView, viewYear, viewMonth, weekAnchorKey, todayKey]);
 
   const singleDayDetail = useMemo(() => {
     if (!data || !calendarExpanded || calView !== "day") return null;
     return buildSingleDayDetail(weekAnchorKey, data.todos);
-  }, [data, calendarExpanded, calView, weekAnchorKey]);
+  }, [data, calendarExpanded, calView, weekAnchorKey, todayKey]);
 
   const scheduleTodoOnDate = useCallback(
     (id: string, targetDateKey: string) => {
@@ -1096,6 +1104,14 @@ export function TodoCalendarWindow() {
                 <div className="cal-grid-body">
                   {calendarWeeks.map((week, wi) => {
                     const visibleSegments = week.segments.filter((s) => s.lane < maxVisibleLanes);
+                    const overflowByCol = [0, 0, 0, 0, 0, 0, 0];
+                    for (const seg of week.segments) {
+                      if (seg.lane >= maxVisibleLanes) {
+                        for (let c = seg.startCol; c < seg.startCol + seg.span && c < 7; c++) {
+                          overflowByCol[c] += 1;
+                        }
+                      }
+                    }
                     return (
                       <div
                         key={week.days[0].dateKey || wi}
@@ -1103,8 +1119,9 @@ export function TodoCalendarWindow() {
                       >
                         {/* Background day cells (pointer drop targets & double-click creators) */}
                         <div className="cal-day-cells">
-                          {week.days.map((day) => {
+                          {week.days.map((day, colIdx) => {
                             const isDrop = dropDateKey === day.dateKey;
+                            const hiddenCount = overflowByCol[colIdx];
                             return (
                               <div
                                 key={day.dateKey}
@@ -1134,6 +1151,23 @@ export function TodoCalendarWindow() {
                                   <span className="cal-festival-tag" title={day.festivalTag}>
                                     {day.festivalTag}
                                   </span>
+                                )}
+
+                                {hiddenCount > 0 && (
+                                  <button
+                                    type="button"
+                                    className="cal-overflow-more"
+                                    title={`还有 ${hiddenCount} 条日程，点击查看当日全部`}
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      setWeekAnchorKey(day.dateKey);
+                                      setViewYear(day.year);
+                                      setViewMonth(day.month);
+                                      setCalView("day");
+                                    }}
+                                  >
+                                    +{hiddenCount}
+                                  </button>
                                 )}
                               </div>
                             );
