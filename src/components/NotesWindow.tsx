@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   ArrowLeft,
   ArrowUp,
@@ -21,7 +21,6 @@ import { SettingsDialog } from "./SettingsDialog";
 
 export function NotesWindow() {
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const openSettingsCb = useCallback(() => setSettingsOpen(true), []);
 
   const {
     data,
@@ -39,7 +38,7 @@ export function NotesWindow() {
     exportBackup,
     importBackup,
     resetPositions,
-  } = useBbnoteStore(openSettingsCb);
+  } = useBbnoteStore();
 
   const [editingNoteId, setEditingNoteId] = useState<string | null>(null);
   const [showFilterBar, setShowFilterBar] = useState(false);

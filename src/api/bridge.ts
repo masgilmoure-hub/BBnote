@@ -123,5 +123,5 @@ export async function subscribeConfigUpdated(
 }
 
 export async function subscribeOpenSettings(cb: () => void): Promise<UnlistenFn> {
-  return listen("bbnote://open-settings", () => cb());
+  return getCurrentWindow().listen("bbnote://open-settings", () => cb());
 }
