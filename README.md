@@ -45,7 +45,8 @@ npm run tauri build
 - [x] 原子写入本地存储、自定义数据目录（适配 OneDrive / 坚果云监听热刷新）、一键备份/恢复
 
 ### 下一步待做
-- [ ] 实机验收 `Win + D` 桌面常驻最终表现与其余细节手感微调
-- [ ] 清理开发阶段调试日志（`%TEMP%\bbnote-desktop.log`）
-- [ ] 执行 `npm run tauri build` 打包正式版 **小冰贴（BBnote）** Windows `.exe` 安装包
+- [x] 实机验收 `Win + D` 桌面常驻最终表现（兼容 Wallpaper Engine）与 Windows 原生通知提醒
+- [x] 全链路自动化功能验收（Rust 并发存储/提醒单测 5/5 + 前端算法单测 7/7 + 双窗口交互实测 16/16）并修复 8 处边界隐患
+- [x] 调试日志限定仅在开发模式生效，Release 构建零临时日志
+- [x] 执行 `npm run tauri build` 打包正式版 **小冰贴（BBnote）** Windows `.exe` 安装包
 
