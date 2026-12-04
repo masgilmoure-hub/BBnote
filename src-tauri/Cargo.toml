@@ -1,6 +1,6 @@
 [package]
 name = "bbnote"
-version = "0.1.0"
+version = "0.2.0"
 description = "小冰贴 (BBnote) - Windows 极轻半透明桌面便签、待办与日历插件"
 authors = ["BBnote"]
 edition = "2021"
@@ -23,6 +23,9 @@ serde_json = "1"
 notify = "6"
 chrono = { version = "0.4", features = ["serde"] }
 window-vibrancy = "0.6"
+
+[target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
+tauri-plugin-single-instance = "2"
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.58", features = [

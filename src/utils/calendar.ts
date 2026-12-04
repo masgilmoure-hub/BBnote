@@ -1,6 +1,7 @@
 import { HolidayUtil, Solar } from "lunar-typescript";
 import type { TodoItem } from "../types/bbnote";
 import { diffDays, pad2, parseDateKey, toDateKey } from "./date";
+import { expandTodosForRange, type CalendarOccurrence } from "./recurrence";
 
 export interface CalendarDayInfo {
   dateKey: string;
@@ -11,12 +12,18 @@ export interface CalendarDayInfo {
   isToday: boolean;
   isWeekend: boolean;
   lunarLabel: string;
+  isSolarTerm?: boolean;
   festivalTag?: string; // e.g. "国庆节"
   holidayBadge?: "休" | "班";
 }
 
 export interface WeekBarSegment {
+  occurrenceKey: string;
   todo: TodoItem;
+  occurrenceStartDate: string;
+  occurrenceEndDate: string;
+  done: boolean;
+  isRecurring: boolean;
   startCol: number; // 0..6
   span: number; // 1..7
   lane: number; // 0, 1, 2...
@@ -49,6 +56,7 @@ function buildDayInfo(date: Date, currentMonth: number, todayKey: string): Calen
   const solarFestivals = solar.getFestivals();
 
   let lunarLabel = lunarDay === "初一" ? `${lunarMonth}月` : lunarDay;
+  const isSolarTerm = Boolean(jieQi);
   if (jieQi) {
     lunarLabel = jieQi;
   }
@@ -82,6 +90,7 @@ function buildDayInfo(date: Date, currentMonth: number, todayKey: string): Calen
     isToday: dateKey === todayKey,
     isWeekend: dow === 0 || dow === 6,
     lunarLabel,
+    isSolarTerm,
     festivalTag,
     holidayBadge,
   };
@@ -94,30 +103,30 @@ export function layoutWeekSegments(
   const weekStart = days[0].dateKey;
   const weekEnd = days[6].dateKey;
 
-  const overlapping = scheduledTodos
-    .filter((t) => {
-      if (!t.startDate) return false;
-      const end = t.endDate && t.endDate >= t.startDate ? t.endDate : t.startDate;
-      return t.startDate <= weekEnd && end >= weekStart;
-    })
-    .map((t) => {
-      const rawStart = t.startDate!;
-      const rawEnd = t.endDate && t.endDate >= rawStart ? t.endDate : rawStart;
-      const clippedStart = rawStart < weekStart ? weekStart : rawStart;
-      const clippedEnd = rawEnd > weekEnd ? weekEnd : rawEnd;
-      const startCol = Math.max(0, Math.min(6, diffDays(weekStart, clippedStart)));
-      const endCol = Math.max(startCol, Math.min(6, diffDays(weekStart, clippedEnd)));
-      const span = endCol - startCol + 1;
-      return {
-        todo: t,
-        startCol,
-        endCol,
-        span,
-        continuesLeft: rawStart < weekStart,
-        continuesRight: rawEnd > weekEnd,
-        color: t.color || (t.pinned ? "#F59E0B" : "#0EA5E9"),
-      };
-    });
+  const occurrences = expandTodosForRange(scheduledTodos, weekStart, weekEnd);
+  const overlapping = occurrences.map((occ) => {
+    const rawStart = occ.startDate;
+    const rawEnd = occ.endDate >= rawStart ? occ.endDate : rawStart;
+    const clippedStart = rawStart < weekStart ? weekStart : rawStart;
+    const clippedEnd = rawEnd > weekEnd ? weekEnd : rawEnd;
+    const startCol = Math.max(0, Math.min(6, diffDays(weekStart, clippedStart)));
+    const endCol = Math.max(startCol, Math.min(6, diffDays(weekStart, clippedEnd)));
+    const span = endCol - startCol + 1;
+    return {
+      occurrenceKey: occ.occurrenceKey,
+      todo: occ.todo,
+      occurrenceStartDate: rawStart,
+      occurrenceEndDate: rawEnd,
+      done: occ.done,
+      isRecurring: occ.isRecurring,
+      startCol,
+      endCol,
+      span,
+      continuesLeft: rawStart < weekStart,
+      continuesRight: rawEnd > weekEnd,
+      color: occ.todo.color || (occ.todo.pinned ? "#F59E0B" : "#0EA5E9"),
+    };
+  });
 
   // Pack longer multi-day bars first, then earlier startCol, then pinned
   overlapping.sort((a, b) => {
@@ -144,7 +153,12 @@ export function layoutWeekSegments(
       laneEndCol.push(item.endCol);
     }
     segments.push({
+      occurrenceKey: item.occurrenceKey,
       todo: item.todo,
+      occurrenceStartDate: item.occurrenceStartDate,
+      occurrenceEndDate: item.occurrenceEndDate,
+      done: item.done,
+      isRecurring: item.isRecurring,
       startCol: item.startCol,
       span: item.span,
       lane: assignedLane,
@@ -209,7 +223,7 @@ export function buildWeekRow(anchorDateKey: string, todos: TodoItem[]): WeekRowD
 export interface SingleDayDetail extends CalendarDayInfo {
   weekdayLabel: string;
   lunarFullLabel: string;
-  items: TodoItem[];
+  items: CalendarOccurrence[];
 }
 
 export function buildSingleDayDetail(dateKey: string, todos: TodoItem[]): SingleDayDetail {
@@ -222,17 +236,13 @@ export function buildSingleDayDetail(dateKey: string, todos: TodoItem[]): Single
   const weekdayLabel = `星期${WEEKDAY_LABELS[weekdayIndex]}`;
   const lunarFullLabel = `农历${lunar.getMonthInChinese()}月${lunar.getDayInChinese()}`;
 
-  const items = todos
-    .filter((t) => {
-      if (!t.startDate) return false;
-      const end = t.endDate && t.endDate >= t.startDate ? t.endDate : t.startDate;
-      return t.startDate <= dateKey && end >= dateKey;
-    })
-    .sort((a, b) => {
-      if (a.done !== b.done) return a.done ? 1 : -1;
-      if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
-      return (a.reminderAt || a.createdAt).localeCompare(b.reminderAt || b.createdAt);
-    });
+  const items = expandTodosForRange(todos, dateKey, dateKey).sort((a, b) => {
+    if (a.done !== b.done) return a.done ? 1 : -1;
+    if (a.todo.pinned !== b.todo.pinned) return a.todo.pinned ? -1 : 1;
+    const aKey = a.todo.recurrence?.reminderTime || a.todo.reminderAt || a.todo.createdAt;
+    const bKey = b.todo.recurrence?.reminderTime || b.todo.reminderAt || b.todo.createdAt;
+    return aKey.localeCompare(bKey);
+  });
 
   return {
     ...base,

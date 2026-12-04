@@ -1,7 +1,7 @@
 {
   "name": "bbnote",
   "private": true,
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "小冰贴 (BBnote) - Windows 极轻半透明桌面便签、待办与日历插件",
   "type": "module",
   "scripts": {

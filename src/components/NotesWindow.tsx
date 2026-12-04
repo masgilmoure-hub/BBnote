@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowLeft,
   ArrowUp,
@@ -14,10 +14,13 @@ import {
 } from "lucide-react";
 import { openExternalUrl, startWindowDragging } from "../api/bridge";
 import { useBbnoteStore } from "../hooks/useBbnoteStore";
+import { useUndoToast } from "../hooks/useUndoToast";
 import type { NoteItem } from "../types/bbnote";
 import { formatDisplayDateTime, generateId } from "../utils/date";
 import { extractUrls } from "../utils/url";
 import { SettingsDialog } from "./SettingsDialog";
+import { UndoToast } from "./UndoToast";
+import { AutoGrowTitle } from "./AutoGrowTitle";
 
 export function NotesWindow() {
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -33,6 +36,7 @@ export function NotesWindow() {
     flushPendingSave,
     toggleLock,
     toggleAlwaysOnTop,
+    toggleWindowVisible,
     updateDataDir,
     updateAutostart,
     exportBackup,
@@ -40,11 +44,23 @@ export function NotesWindow() {
     resetPositions,
   } = useBbnoteStore();
 
+  const {
+    toast: undoToast,
+    pushUndo,
+    triggerUndo,
+    dismissUndo,
+    pauseUndoTimer,
+    resumeUndoTimer,
+  } = useUndoToast(5000);
+
   const [editingNoteId, setEditingNoteId] = useState<string | null>(null);
   const [showFilterBar, setShowFilterBar] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
   const [selectedTag, setSelectedTag] = useState<string | null>(null);
   const [newTagDraft, setNewTagDraft] = useState("");
+  const searchInputRef = useRef<HTMLInputElement>(null);
+  const dataRef = useRef(data);
+  dataRef.current = data;
 
   const locked = windowState?.notesLocked ?? false;
   const alwaysOnTop = windowState?.notesAlwaysOnTop ?? false;
@@ -102,7 +118,25 @@ export function NotesWindow() {
     return extractUrls(`${activeNote.title}\n${activeNote.content}`);
   }, [activeNote]);
 
-  const handleCreateNote = () => {
+  const restoreNoteSnapshot = useCallback(
+    (previousNote: NoteItem, previousIndex: number) => {
+      updateData((prev) => {
+        if (prev.notes.some((n) => n.id === previousNote.id)) {
+          return {
+            ...prev,
+            notes: prev.notes.map((n) => (n.id === previousNote.id ? previousNote : n)),
+          };
+        }
+        const next = [...prev.notes];
+        const insertAt = Math.max(0, Math.min(previousIndex, next.length));
+        next.splice(insertAt, 0, previousNote);
+        return { ...prev, notes: next };
+      });
+    },
+    [updateData]
+  );
+
+  const handleCreateNote = useCallback(() => {
     const now = formatDisplayDateTime();
     const created: NoteItem = {
       id: generateId("note"),
@@ -119,7 +153,7 @@ export function NotesWindow() {
     }));
     setEditingNoteId(created.id);
     setNewTagDraft("");
-  };
+  }, [selectedTag, updateData]);
 
   const handleUpdateNote = (id: string, patch: Partial<NoteItem>, debounceMs = 0) => {
     const now = formatDisplayDateTime();
@@ -134,27 +168,81 @@ export function NotesWindow() {
     );
   };
 
-  const handleDeleteNote = (id: string) => {
-    updateData((prev) => ({
-      ...prev,
-      notes: prev.notes.filter((n) => n.id !== id),
-    }));
-    if (editingNoteId === id) {
-      setEditingNoteId(null);
-    }
-  };
+  const handleDeleteNote = useCallback(
+    (id: string, silent = false) => {
+      const currentData = dataRef.current;
+      const prevIndex = currentData?.notes.findIndex((n) => n.id === id) ?? -1;
+      const prevNote = prevIndex >= 0 ? currentData?.notes[prevIndex] : undefined;
 
-  const handleCloseEditor = () => {
+      updateData((prev) => ({
+        ...prev,
+        notes: prev.notes.filter((n) => n.id !== id),
+      }));
+      if (editingNoteId === id) {
+        setEditingNoteId(null);
+      }
+
+      if (!silent && prevNote) {
+        const rawTitle =
+          prevNote.title.trim() ||
+          prevNote.content.trim().split(/\r?\n/)[0]?.trim() ||
+          "无标题便签";
+        const shortTitle = rawTitle.length > 14 ? `${rawTitle.slice(0, 14)}…` : rawTitle;
+        pushUndo(`已删除「${shortTitle}」`, () => restoreNoteSnapshot(prevNote, prevIndex));
+      }
+    },
+    [editingNoteId, pushUndo, restoreNoteSnapshot, updateData]
+  );
+
+  const handleCloseEditor = useCallback(() => {
     flushPendingSave();
     if (activeNote) {
       const isBlankContent = !activeNote.title.trim() && !activeNote.content.trim();
       if (isBlankContent) {
-        handleDeleteNote(activeNote.id);
+        handleDeleteNote(activeNote.id, true);
       }
     }
     setEditingNoteId(null);
     setNewTagDraft("");
-  };
+  }, [activeNote, flushPendingSave, handleDeleteNote]);
+
+  // In-window keyboard shortcuts (Ctrl+N new note, Ctrl+F search, Esc back/clear)
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (document.querySelector("dialog[open]")) return;
+      const mod = e.ctrlKey || e.metaKey;
+      const key = e.key.toLowerCase();
+
+      if (mod && !e.shiftKey && !e.altKey && key === "n") {
+        e.preventDefault();
+        if (editingNoteId) handleCloseEditor();
+        handleCreateNote();
+        return;
+      }
+
+      if (mod && !e.shiftKey && !e.altKey && key === "f") {
+        e.preventDefault();
+        if (editingNoteId) handleCloseEditor();
+        setShowFilterBar(true);
+        setTimeout(() => searchInputRef.current?.focus(), 20);
+        return;
+      }
+
+      if (e.key === "Escape") {
+        if (editingNoteId) {
+          e.preventDefault();
+          handleCloseEditor();
+        } else if (showFilterBar || searchQuery || selectedTag) {
+          e.preventDefault();
+          setSearchQuery("");
+          setSelectedTag(null);
+          setShowFilterBar(false);
+        }
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [editingNoteId, handleCloseEditor, handleCreateNote, searchQuery, selectedTag, showFilterBar]);
 
   const handleAddTag = (note: NoteItem) => {
     const tag = newTagDraft.trim().replace(/^#/, "");
@@ -203,7 +291,7 @@ export function NotesWindow() {
           <button
             type="button"
             className="icon-btn"
-            title="新建便签"
+            title="新建便签 (Ctrl+N)"
             aria-label="新建便签"
             onClick={handleCreateNote}
           >
@@ -212,7 +300,7 @@ export function NotesWindow() {
           <button
             type="button"
             className={`icon-btn ${showFilterBar || hasFilter ? "is-active" : ""}`}
-            title="按标签筛选 / 搜索"
+            title="按标签筛选 / 搜索 (Ctrl+F)"
             aria-label="筛选便签"
             onClick={() => {
               if (editingNoteId) handleCloseEditor();
@@ -238,6 +326,18 @@ export function NotesWindow() {
             onClick={() => setSettingsOpen(true)}
           >
             <Settings size={15} />
+          </button>
+          <button
+            type="button"
+            className="icon-btn is-close"
+            title="关闭便签窗口（可在主窗或托盘随时重新打开）"
+            aria-label="关闭便签窗口"
+            onClick={() => {
+              flushPendingSave();
+              void toggleWindowVisible("notes", false);
+            }}
+          >
+            <X size={15} />
           </button>
         </div>
       </header>
@@ -273,13 +373,12 @@ export function NotesWindow() {
             </div>
           </div>
 
-          <input
+          <AutoGrowTitle
             className="note-title-input"
-            type="text"
             value={activeNote.title}
             placeholder="输入标题…"
             autoFocus={!activeNote.title}
-            onChange={(e) => handleUpdateNote(activeNote.id, { title: e.target.value }, 180)}
+            onChangeValue={(title) => handleUpdateNote(activeNote.id, { title }, 180)}
             onBlur={flushPendingSave}
           />
 
@@ -354,6 +453,7 @@ export function NotesWindow() {
           {(showFilterBar || hasFilter) && (
             <div className="notes-filter-bar">
               <input
+                ref={searchInputRef}
                 className="notes-search-input"
                 type="search"
                 value={searchQuery}
@@ -447,6 +547,7 @@ export function NotesWindow() {
         dataDir={dataDir}
         isCustomDataDir={isCustomDataDir}
         autostartEnabled={autostartEnabled}
+        notesVisible={windowState.notesVisible}
         onUpdateSettings={(patch, debounceMs) =>
           updateData(
             (prev) => ({
@@ -457,10 +558,25 @@ export function NotesWindow() {
           )
         }
         onUpdateAutostart={updateAutostart}
+        onToggleNotesVisible={async (visible) => {
+          if (!visible) {
+            setSettingsOpen(false);
+            flushPendingSave();
+          }
+          await toggleWindowVisible("notes", visible);
+        }}
         onChangeDataDir={updateDataDir}
         onExportBackup={exportBackup}
         onImportBackup={importBackup}
         onResetPositions={resetPositions}
+      />
+
+      <UndoToast
+        toast={undoToast}
+        onUndo={triggerUndo}
+        onDismiss={dismissUndo}
+        onMouseEnter={pauseUndoTimer}
+        onMouseLeave={resumeUndoTimer}
       />
     </div>
   );

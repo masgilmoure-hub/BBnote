@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import {
-  ArrowUp,
   Bell,
   Calendar,
   CalendarDays,
@@ -8,18 +7,28 @@ import {
   ChevronDown,
   ChevronLeft,
   ChevronRight,
+  ExternalLink,
   Lock,
+  Menu,
   PanelRightClose,
   Pin,
   Plus,
-  RotateCcw,
+  Repeat,
   Settings,
+  Star,
+  StickyNote,
   Unlock,
   X,
 } from "lucide-react";
-import { startWindowDragging } from "../api/bridge";
+import { openExternalUrl, startWindowDragging } from "../api/bridge";
 import { useBbnoteStore } from "../hooks/useBbnoteStore";
-import { EVENT_COLORS, type TodoItem } from "../types/bbnote";
+import { useUndoToast } from "../hooks/useUndoToast";
+import {
+  EVENT_COLORS,
+  type RecurrenceRule,
+  type TodoCategory,
+  type TodoItem,
+} from "../types/bbnote";
 import {
   buildMonthGrid,
   buildSingleDayDetail,
@@ -27,9 +36,27 @@ import {
   WEEKDAY_LABELS,
   type WeekRowData,
 } from "../utils/calendar";
-import { addDaysToKey, diffDays, generateId, getCountdownBadge, toDateKey } from "../utils/date";
+import { addDaysToKey, generateId, getCountdownBadge, toDateKey } from "../utils/date";
+import {
+  computeNextRecurringReminderAt,
+  formatRecurrenceSummary,
+  getActiveOccurrenceDate,
+  getEffectiveSpanDays,
+  getIsoWeekday,
+  reconcileRecurringReminders,
+  rescheduleTodoByDrag,
+} from "../utils/recurrence";
+import { extractUrls } from "../utils/url";
 import { EventDialog, todoToDraft, type EventDraft } from "./EventDialog";
 import { SettingsDialog } from "./SettingsDialog";
+import { UndoToast } from "./UndoToast";
+import { AutoGrowTitle } from "./AutoGrowTitle";
+import { DayOverflowPopover } from "./DayOverflowPopover";
+import {
+  CategoryDrawer,
+  type CategoryCounts,
+  type TodoCategoryFilter,
+} from "./CategoryDrawer";
 
 type TodoTab = "todo" | "done";
 type CalendarViewMode = "day" | "week" | "month";
@@ -65,8 +92,10 @@ export function TodoCalendarWindow() {
     autostartEnabled,
     loading,
     updateData,
+    flushPendingSave,
     toggleLock,
     toggleAlwaysOnTop,
+    toggleWindowVisible,
     setCalendarExpanded,
     updateDataDir,
     updateAutostart,
@@ -75,11 +104,22 @@ export function TodoCalendarWindow() {
     resetPositions,
   } = useBbnoteStore(openSettingsCb);
 
+  const {
+    toast: undoToast,
+    pushUndo,
+    triggerUndo,
+    dismissUndo,
+    pauseUndoTimer,
+    resumeUndoTimer,
+  } = useUndoToast(5000);
+
   const [activeTab, setActiveTab] = useState<TodoTab>("todo");
+  const [categoryFilter, setCategoryFilter] = useState<TodoCategoryFilter>("all");
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [completingIds, setCompletingIds] = useState<Record<string, boolean>>({});
+  const completingTimersRef = useRef<Record<string, number>>({});
   const [newTitle, setNewTitle] = useState("");
-  const [showAddBox, setShowAddBox] = useState(false);
-  const [editingTodoId, setEditingTodoId] = useState<string | null>(null);
-  const [editingTodoTitle, setEditingTodoTitle] = useState("");
+  const [expandedTodoId, setExpandedTodoId] = useState<string | null>(null);
   const [todoSidebarHidden, setTodoSidebarHidden] = useState(false);
   const [todoPaneWidth, setTodoPaneWidth] = useState<number>(() => {
     try {
@@ -114,11 +154,17 @@ export function TodoCalendarWindow() {
   const [dropDateKey, setDropDateKey] = useState<string | null>(null);
   const suppressNextBarClickRef = useRef(false);
 
-  // Event Dialog state
+  // Event Dialog & Month +N Overflow Popover state
   const [eventDialogOpen, setEventDialogOpen] = useState(false);
   const [eventDraft, setEventDraft] = useState<EventDraft | null>(null);
+  const [overflowPopover, setOverflowPopover] = useState<{
+    dateKey: string;
+    rect: DOMRect;
+  } | null>(null);
+  const [gridBodyHeight, setGridBodyHeight] = useState<number>(0);
 
-  const addInputRef = useRef<HTMLInputElement>(null);
+  const calGridBodyRef = useRef<HTMLDivElement>(null);
+  const addInputRef = useRef<HTMLTextAreaElement>(null);
   const monthPopoverId = useId();
   const monthPopoverRef = useRef<HTMLDivElement>(null);
   const dataRef = useRef(data);
@@ -127,6 +173,33 @@ export function TodoCalendarWindow() {
   const locked = windowState?.todoCalendarLocked ?? false;
   const alwaysOnTop = windowState?.todoCalendarAlwaysOnTop ?? false;
   const calendarExpanded = windowState?.calendarExpanded ?? true;
+  const notesVisible = windowState?.notesVisible ?? true;
+
+  // Dynamically measure calendar grid height so month/week bars never spill into the row below
+  useEffect(() => {
+    if (!calendarExpanded || calView === "day") return;
+    const el = calGridBodyRef.current;
+    if (!el) return;
+    let rafId = 0;
+    const measure = () => {
+      const h = el.clientHeight;
+      if (h > 0) setGridBodyHeight(h);
+    };
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(() => {
+      if (rafId) window.cancelAnimationFrame(rafId);
+      rafId = window.requestAnimationFrame(() => {
+        rafId = 0;
+        measure();
+      });
+    });
+    observer.observe(el);
+    return () => {
+      if (rafId) window.cancelAnimationFrame(rafId);
+      observer.disconnect();
+    };
+  }, [calendarExpanded, calView, loading]);
 
   const handleHeaderMouseDown = (e: React.MouseEvent) => {
     if (locked || e.button !== 0) return;
@@ -135,11 +208,84 @@ export function TodoCalendarWindow() {
     startWindowDragging();
   };
 
+  useEffect(() => {
+    return () => {
+      Object.values(completingTimersRef.current).forEach((t) => window.clearTimeout(t));
+    };
+  }, []);
+
+  const categories: TodoCategory[] = useMemo(() => data?.categories ?? [], [data]);
+
+  const categoryMap = useMemo(() => {
+    const map = new Map<string, TodoCategory>();
+    for (const c of categories) {
+      map.set(c.id, c);
+    }
+    return map;
+  }, [categories]);
+
+  // Reset active category filter if its custom category was deleted externally (e.g. sync)
+  useEffect(() => {
+    if (categoryFilter.startsWith("cat:")) {
+      const catId = categoryFilter.slice(4);
+      if (!categoryMap.has(catId)) {
+        setCategoryFilter("all");
+      }
+    }
+  }, [categoryFilter, categoryMap]);
+
+  const isInTodayFocus = useCallback(
+    (t: TodoItem): boolean => {
+      if (!t.startDate) return false;
+      const occ = t.recurrence ? getActiveOccurrenceDate(t, todayKey) : t.startDate;
+      return Boolean(occ && occ <= todayKey);
+    },
+    [todayKey]
+  );
+
+  const categoryCounts: CategoryCounts = useMemo(() => {
+    const counts: CategoryCounts = {
+      all: 0,
+      today: 0,
+      important: 0,
+      scheduled: 0,
+      byCategory: {},
+    };
+    if (!data) return counts;
+    for (const t of data.todos) {
+      if (t.calendarOnly || t.done) continue;
+      counts.all += 1;
+      if (isInTodayFocus(t)) counts.today += 1;
+      if (t.pinned) counts.important += 1;
+      if (t.startDate || t.recurrence) counts.scheduled += 1;
+      if (t.categoryId && categoryMap.has(t.categoryId)) {
+        counts.byCategory[t.categoryId] = (counts.byCategory[t.categoryId] ?? 0) + 1;
+      }
+    }
+    return counts;
+  }, [data, isInTodayFocus, categoryMap]);
+
+  const activeFilterLabel = useMemo(() => {
+    if (categoryFilter === "all") return "Todo List";
+    if (categoryFilter === "today") return "今日焦点";
+    if (categoryFilter === "important") return "重要";
+    if (categoryFilter === "scheduled") return "已排程";
+    const catId = categoryFilter.slice(4);
+    return categoryMap.get(catId)?.name ?? "Todo List";
+  }, [categoryFilter, categoryMap]);
+
   const todoList = useMemo(() => {
     if (!data) return [];
     const list = data.todos.filter((t) => {
       if (t.calendarOnly) return false;
-      return activeTab === "todo" ? !t.done : t.done;
+      if (activeTab === "done") return t.done;
+      if (t.done) return false;
+      if (categoryFilter === "all") return true;
+      if (categoryFilter === "today") return isInTodayFocus(t);
+      if (categoryFilter === "important") return t.pinned;
+      if (categoryFilter === "scheduled") return Boolean(t.startDate || t.recurrence);
+      const targetCatId = categoryFilter.slice(4);
+      return t.categoryId === targetCatId;
     });
     return [...list].sort((a, b) => {
       if (activeTab === "todo") {
@@ -148,7 +294,7 @@ export function TodoCalendarWindow() {
       }
       return (b.completedAt || b.updatedAt).localeCompare(a.completedAt || a.updatedAt);
     });
-  }, [data, activeTab]);
+  }, [data, activeTab, categoryFilter, isInTodayFocus]);
 
   const calendarWeeks: WeekRowData[] = useMemo(() => {
     if (!data || !calendarExpanded || calView === "day") return [];
@@ -163,38 +309,83 @@ export function TodoCalendarWindow() {
     return buildSingleDayDetail(weekAnchorKey, data.todos);
   }, [data, calendarExpanded, calView, weekAnchorKey, todayKey]);
 
-  const scheduleTodoOnDate = useCallback(
-    (id: string, targetDateKey: string) => {
-      const currentData = dataRef.current;
-      if (!currentData) return;
-      const item = currentData.todos.find((t) => t.id === id);
-      if (!item) return;
+  const overflowDayDetail = useMemo(() => {
+    if (!data || !overflowPopover) return null;
+    return buildSingleDayDetail(overflowPopover.dateKey, data.todos);
+  }, [data, overflowPopover, todayKey]);
 
-      let spanDays = 0;
-      if (item.startDate && item.endDate && item.endDate > item.startDate) {
-        spanDays = diffDays(item.startDate, item.endDate);
-      }
-      const newEnd = spanDays > 0 ? addDaysToKey(targetDateKey, spanDays) : targetDateKey;
-      const now = new Date().toISOString();
+  // Keep recurring reminders (especially Chinese legal workdays & lunar yearly) reconciled
+  useEffect(() => {
+    if (!data) return;
+    const reconciled = reconcileRecurringReminders(data.todos, new Date());
+    if (reconciled) {
+      updateData((prev) => {
+        const nextTodos = reconcileRecurringReminders(prev.todos, new Date());
+        return nextTodos ? { ...prev, todos: nextTodos } : prev;
+      });
+    }
+  }, [data, todayKey, updateData]);
 
-      updateData((prev) => ({
-        ...prev,
-        todos: prev.todos.map((t) =>
-          t.id === id
-            ? {
-                ...t,
-                startDate: targetDateKey,
-                endDate: newEnd,
-                color:
-                  t.color ||
-                  EVENT_COLORS[Math.abs(id.charCodeAt(id.length - 1)) % EVENT_COLORS.length].value,
-                updatedAt: now,
-              }
-            : t
-        ),
-      }));
+  const restoreTodoSnapshot = useCallback(
+    (previousTodo: TodoItem, previousIndex: number) => {
+      updateData((prev) => {
+        const exists = prev.todos.some((t) => t.id === previousTodo.id);
+        if (exists) {
+          return {
+            ...prev,
+            todos: prev.todos.map((t) => (t.id === previousTodo.id ? previousTodo : t)),
+          };
+        }
+        const next = [...prev.todos];
+        const insertAt = Math.max(0, Math.min(previousIndex, next.length));
+        next.splice(insertAt, 0, previousTodo);
+        return { ...prev, todos: next };
+      });
     },
     [updateData]
+  );
+
+  const scheduleTodoOnDate = useCallback(
+    (id: string, targetDateKey: string, fromOccurrenceDate?: string) => {
+      const currentData = dataRef.current;
+      if (!currentData) return;
+      const prevIndex = currentData.todos.findIndex((t) => t.id === id);
+      if (prevIndex === -1) return;
+      const prevItem = currentData.todos[prevIndex];
+
+      // Avoid no-op drop onto the exact same date
+      if (
+        (fromOccurrenceDate && fromOccurrenceDate === targetDateKey) ||
+        (!fromOccurrenceDate && prevItem.startDate === targetDateKey)
+      ) {
+        return;
+      }
+
+      const nowDate = new Date();
+      updateData((prev) => ({
+        ...prev,
+        todos: prev.todos.map((t) => {
+          if (t.id !== id) return t;
+          const rescheduled = rescheduleTodoByDrag(
+            t,
+            targetDateKey,
+            fromOccurrenceDate,
+            nowDate
+          );
+          return {
+            ...rescheduled,
+            color:
+              rescheduled.color ||
+              EVENT_COLORS[Math.abs(id.charCodeAt(id.length - 1)) % EVENT_COLORS.length].value,
+          };
+        }),
+      }));
+
+      pushUndo(`已调整排程至 ${targetDateKey.slice(5)}`, () =>
+        restoreTodoSnapshot(prevItem, prevIndex)
+      );
+    },
+    [pushUndo, restoreTodoSnapshot, updateData]
   );
 
   // Clean body class on unmount if drag or resize was active
@@ -249,7 +440,8 @@ export function TodoCalendarWindow() {
       item: TodoItem,
       startEvent: React.PointerEvent,
       thresholdPx: number,
-      fromCalendarBar: boolean
+      _fromCalendarBar: boolean,
+      fromOccurrenceDate?: string
     ) => {
       if (startEvent.button !== 0 || !calendarExpanded) return;
       const startX = startEvent.clientX;
@@ -278,9 +470,7 @@ export function TodoCalendarWindow() {
         if (!started) {
           if (Math.hypot(dx, dy) < thresholdPx) return;
           started = true;
-          if (fromCalendarBar) {
-            suppressNextBarClickRef.current = true;
-          }
+          suppressNextBarClickRef.current = true;
           document.body.classList.add("is-bbnote-dragging");
         }
         setActiveDrag({
@@ -298,13 +488,11 @@ export function TodoCalendarWindow() {
         if (started) {
           const hitDate = findDateKeyAtPoint(ev.clientX, ev.clientY);
           if (hitDate) {
-            scheduleTodoOnDate(item.id, hitDate);
+            scheduleTodoOnDate(item.id, hitDate, fromOccurrenceDate);
           }
-          if (fromCalendarBar) {
-            setTimeout(() => {
-              suppressNextBarClickRef.current = false;
-            }, 60);
-          }
+          setTimeout(() => {
+            suppressNextBarClickRef.current = false;
+          }, 60);
         }
         cleanup();
       };
@@ -329,20 +517,27 @@ export function TodoCalendarWindow() {
     [calendarExpanded, scheduleTodoOnDate]
   );
 
-  const handleAddTodo = (e: React.FormEvent) => {
-    e.preventDefault();
+  const submitNewTodo = () => {
     const title = newTitle.trim();
     if (!title) return;
     const now = new Date().toISOString();
+    const activeCatId = categoryFilter.startsWith("cat:")
+      ? categoryFilter.slice(4)
+      : undefined;
+    const shouldDefaultToday =
+      categoryFilter === "today" || categoryFilter === "scheduled";
     const created: TodoItem = {
       id: generateId("todo"),
       title,
       done: false,
-      pinned: false,
+      pinned: categoryFilter === "important",
       createdAt: now,
       updatedAt: now,
+      startDate: shouldDefaultToday ? todayKey : undefined,
+      endDate: shouldDefaultToday ? todayKey : undefined,
       reminderFired: false,
       calendarOnly: false,
+      categoryId: activeCatId,
     };
     updateData((prev) => ({
       ...prev,
@@ -352,21 +547,179 @@ export function TodoCalendarWindow() {
     setActiveTab("todo");
   };
 
-  const handleToggleDone = (id: string) => {
+  const handleAddTodo = (e: React.FormEvent) => {
+    e.preventDefault();
+    submitNewTodo();
+  };
+
+  const handleUpdateTodoInline = (
+    id: string,
+    patch: Partial<Pick<TodoItem, "title" | "content" | "categoryId">>,
+    debounceMs = 180
+  ) => {
     const now = new Date().toISOString();
+    updateData(
+      (prev) => ({
+        ...prev,
+        todos: prev.todos.map((t) =>
+          t.id === id ? { ...t, ...patch, updatedAt: now } : t
+        ),
+      }),
+      debounceMs > 0 ? { debounceMs } : undefined
+    );
+  };
+
+  const handleAddCategory = (name: string) => {
+    const trimmed = name.trim();
+    if (!trimmed) return;
+    const palette = ["#38BDF8", "#4ADE80", "#F59E0B", "#A78BFA", "#FB7185", "#2DD4BF"];
+    const nextColor = palette[categories.length % palette.length];
+    const created: TodoCategory = {
+      id: generateId("cat"),
+      name: trimmed,
+      color: nextColor,
+    };
+    updateData((prev) => ({
+      ...prev,
+      categories: [...(prev.categories ?? []), created],
+    }));
+    setActiveTab("todo");
+    setCategoryFilter(`cat:${created.id}`);
+  };
+
+  const handleRenameCategory = (id: string, name: string) => {
+    const trimmed = name.trim();
+    if (!trimmed) return;
+    updateData((prev) => ({
+      ...prev,
+      categories: (prev.categories ?? []).map((c) =>
+        c.id === id ? { ...c, name: trimmed } : c
+      ),
+    }));
+  };
+
+  const handleDeleteCategory = (id: string) => {
+    const currentData = dataRef.current;
+    if (!currentData) return;
+    const prevCategories = [...(currentData.categories ?? [])];
+    const targetCat = prevCategories.find((c) => c.id === id);
+    if (!targetCat) return;
+    const affectedTodoIds = new Set(
+      currentData.todos.filter((t) => t.categoryId === id).map((t) => t.id)
+    );
+
+    if (categoryFilter === `cat:${id}`) {
+      setCategoryFilter("all");
+    }
+
+    updateData((prev) => ({
+      ...prev,
+      categories: (prev.categories ?? []).filter((c) => c.id !== id),
+      todos: prev.todos.map((t) =>
+        t.categoryId === id ? { ...t, categoryId: undefined } : t
+      ),
+    }));
+
+    pushUndo(`已删除分类「${targetCat.name}」`, () => {
+      updateData((prev) => ({
+        ...prev,
+        categories: prevCategories,
+        todos: prev.todos.map((t) =>
+          affectedTodoIds.has(t.id) ? { ...t, categoryId: id } : t
+        ),
+      }));
+    });
+  };
+
+  const handleToggleDone = (id: string, occurrenceDate?: string) => {
+    const currentData = dataRef.current;
+    if (!currentData) return;
+    const prevIndex = currentData.todos.findIndex((t) => t.id === id);
+    if (prevIndex === -1) return;
+    const prevItem = currentData.todos[prevIndex];
+    const nowDate = new Date();
+    const now = nowDate.toISOString();
+
+    if (prevItem.recurrence) {
+      const targetDate = occurrenceDate ?? getActiveOccurrenceDate(prevItem, todayKey);
+      if (targetDate) {
+        const existing = prevItem.completedDates ?? [];
+        const alreadyDone = existing.includes(targetDate);
+        const nextCompleted = alreadyDone
+          ? existing.filter((d) => d !== targetDate)
+          : [...existing, targetDate].sort();
+
+        updateData((prev) => ({
+          ...prev,
+          todos: prev.todos.map((t) => {
+            if (t.id !== id) return t;
+            const nextItem: TodoItem = {
+              ...t,
+              completedDates: nextCompleted.length > 0 ? nextCompleted : undefined,
+              updatedAt: now,
+            };
+            if (nextItem.recurrence?.reminderTime) {
+              nextItem.reminderAt = computeNextRecurringReminderAt(nextItem, nowDate, false);
+              nextItem.reminderFired = false;
+            }
+            return nextItem;
+          }),
+        }));
+
+        pushUndo(
+          alreadyDone
+            ? `已取消完成（${targetDate.slice(5)}）`
+            : `已完成本次（${targetDate.slice(5)}）`,
+          () => restoreTodoSnapshot(prevItem, prevIndex)
+        );
+        return;
+      }
+    }
+
+    const nextDone = !prevItem.done;
     updateData((prev) => ({
       ...prev,
       todos: prev.todos.map((t) =>
         t.id === id
           ? {
               ...t,
-              done: !t.done,
-              completedAt: !t.done ? now : undefined,
+              done: nextDone,
+              completedAt: nextDone ? now : undefined,
               updatedAt: now,
             }
           : t
       ),
     }));
+    const shortTitle =
+      prevItem.title.length > 14 ? `${prevItem.title.slice(0, 14)}…` : prevItem.title;
+    pushUndo(
+      nextDone ? `已完成「${shortTitle}」` : `已恢复「${shortTitle}」`,
+      () => restoreTodoSnapshot(prevItem, prevIndex)
+    );
+  };
+
+  const handleCheckCircleClick = (item: TodoItem) => {
+    // Restoring from Done is instant; completing plays a brief 220ms check + strikethrough animation
+    if (item.done) {
+      handleToggleDone(item.id);
+      return;
+    }
+    if (completingIds[item.id]) return;
+    if (expandedTodoId === item.id && !item.recurrence) {
+      flushPendingSave();
+      setExpandedTodoId(null);
+    }
+    setCompletingIds((prev) => ({ ...prev, [item.id]: true }));
+    const timer = window.setTimeout(() => {
+      delete completingTimersRef.current[item.id];
+      setCompletingIds((prev) => {
+        const next = { ...prev };
+        delete next[item.id];
+        return next;
+      });
+      handleToggleDone(item.id);
+    }, 220);
+    completingTimersRef.current[item.id] = timer;
   };
 
   const handleTogglePin = (id: string) => {
@@ -380,14 +733,46 @@ export function TodoCalendarWindow() {
   };
 
   const handleDeleteTodo = (id: string) => {
+    const currentData = dataRef.current;
+    if (!currentData) return;
+    const prevIndex = currentData.todos.findIndex((t) => t.id === id);
+    if (prevIndex === -1) return;
+    const prevItem = currentData.todos[prevIndex];
+
+    if (completingTimersRef.current[id]) {
+      window.clearTimeout(completingTimersRef.current[id]);
+      delete completingTimersRef.current[id];
+      setCompletingIds((prev) => {
+        if (!prev[id]) return prev;
+        const next = { ...prev };
+        delete next[id];
+        return next;
+      });
+    }
+
+    if (expandedTodoId === id) {
+      flushPendingSave();
+      setExpandedTodoId(null);
+    }
+
     updateData((prev) => ({
       ...prev,
       todos: prev.todos.filter((t) => t.id !== id),
     }));
+
+    const shortTitle =
+      prevItem.title.length > 14 ? `${prevItem.title.slice(0, 14)}…` : prevItem.title;
+    pushUndo(`已删除「${shortTitle}」`, () => restoreTodoSnapshot(prevItem, prevIndex));
   };
 
   const handleClearSchedule = (id: string) => {
+    const currentData = dataRef.current;
+    if (!currentData) return;
+    const prevIndex = currentData.todos.findIndex((t) => t.id === id);
+    if (prevIndex === -1) return;
+    const prevItem = currentData.todos[prevIndex];
     const now = new Date().toISOString();
+
     updateData((prev) => ({
       ...prev,
       todos: prev.todos.map((t) =>
@@ -398,99 +783,261 @@ export function TodoCalendarWindow() {
               endDate: undefined,
               reminderAt: undefined,
               reminderFired: false,
+              recurrence: undefined,
+              completedDates: undefined,
+              excludedDates: undefined,
               updatedAt: now,
             }
           : t
       ),
     }));
+
+    pushUndo("已移出日历排程", () => restoreTodoSnapshot(prevItem, prevIndex));
   };
 
-  const commitInlineEdit = () => {
-    if (!editingTodoId) return;
-    const trimmed = editingTodoTitle.trim();
-    if (trimmed) {
-      const now = new Date().toISOString();
-      updateData((prev) => ({
-        ...prev,
-        todos: prev.todos.map((t) =>
-          t.id === editingTodoId ? { ...t, title: trimmed, updatedAt: now } : t
-        ),
-      }));
-    }
-    setEditingTodoId(null);
-    setEditingTodoTitle("");
+  const handleSkipOccurrence = (id: string, occurrenceDate: string) => {
+    const currentData = dataRef.current;
+    if (!currentData) return;
+    const prevIndex = currentData.todos.findIndex((t) => t.id === id);
+    if (prevIndex === -1) return;
+    const prevItem = currentData.todos[prevIndex];
+    const nowDate = new Date();
+    const now = nowDate.toISOString();
+
+    const existing = prevItem.excludedDates ?? [];
+    if (existing.includes(occurrenceDate)) return;
+    const nextExcluded = [...existing, occurrenceDate].sort();
+
+    updateData((prev) => ({
+      ...prev,
+      todos: prev.todos.map((t) => {
+        if (t.id !== id) return t;
+        const nextItem: TodoItem = {
+          ...t,
+          excludedDates: nextExcluded,
+          updatedAt: now,
+        };
+        if (nextItem.recurrence?.reminderTime) {
+          nextItem.reminderAt = computeNextRecurringReminderAt(nextItem, nowDate, false);
+          nextItem.reminderFired = false;
+        }
+        return nextItem;
+      }),
+    }));
+
+    pushUndo(`已跳过 ${occurrenceDate.slice(5)} 这一天`, () =>
+      restoreTodoSnapshot(prevItem, prevIndex)
+    );
   };
 
-  const openScheduleForTodo = (todo: TodoItem) => {
-    const draft = todoToDraft(todo);
+  const openScheduleForTodo = (todo: TodoItem, occurrenceDate?: string) => {
+    const draft = todoToDraft(todo, occurrenceDate);
     if (!draft.startDate) {
-      const todayKey = toDateKey(new Date());
-      draft.startDate = todayKey;
-      draft.endDate = todayKey;
+      const curToday = toDateKey(new Date());
+      draft.startDate = curToday;
+      draft.endDate = curToday;
     }
     setEventDraft(draft);
     setEventDialogOpen(true);
   };
 
-  const openNewCalendarEvent = (dateKey: string) => {
+  const openNewTodoDialog = useCallback(() => {
+    const activeCatId = categoryFilter.startsWith("cat:")
+      ? categoryFilter.slice(4)
+      : "";
+    const defaultDate =
+      categoryFilter === "today" || categoryFilter === "scheduled" ? todayKey : "";
     setEventDraft({
       title: "",
+      content: "",
+      startDate: defaultDate,
+      endDate: defaultDate,
+      color: EVENT_COLORS[Math.floor(Math.random() * EVENT_COLORS.length)].value,
+      reminderAt: "",
+      reminderTime: "",
+      pinned: categoryFilter === "important",
+      done: false,
+      calendarOnly: false,
+      categoryId: activeCatId,
+      repeatFrequency: "none",
+      repeatInterval: 1,
+      repeatWeekdays: [],
+      repeatUntil: "",
+      excludedDates: [],
+    });
+    setEventDialogOpen(true);
+  }, [categoryFilter, todayKey]);
+
+  const openNewCalendarEvent = (dateKey: string) => {
+    const activeCatId = categoryFilter.startsWith("cat:")
+      ? categoryFilter.slice(4)
+      : "";
+    setEventDraft({
+      title: "",
+      content: "",
       startDate: dateKey,
       endDate: dateKey,
       color: EVENT_COLORS[Math.floor(Math.random() * EVENT_COLORS.length)].value,
       reminderAt: "",
+      reminderTime: "",
       pinned: false,
       done: false,
       calendarOnly: false,
+      categoryId: activeCatId,
+      repeatFrequency: "none",
+      repeatInterval: 1,
+      repeatWeekdays: [getIsoWeekday(dateKey)],
+      repeatUntil: "",
+      excludedDates: [],
     });
     setEventDialogOpen(true);
   };
 
   const handleSaveEvent = (draft: EventDraft) => {
-    const now = new Date().toISOString();
+    const nowDate = new Date();
+    const now = nowDate.toISOString();
+    const normalizedContent = draft.content.trim() ? draft.content : undefined;
+    const normalizedCategoryId = draft.categoryId || undefined;
+    const safeInterval = Math.max(1, Math.min(99, Math.floor(draft.repeatInterval || 1)));
+    const nextRecurrence: RecurrenceRule | undefined =
+      draft.repeatFrequency !== "none" && draft.startDate
+        ? {
+            frequency: draft.repeatFrequency,
+            interval:
+              draft.repeatFrequency !== "workdays" && safeInterval > 1
+                ? safeInterval
+                : undefined,
+            weekdays:
+              draft.repeatFrequency === "weekly" && draft.repeatWeekdays.length > 0
+                ? draft.repeatWeekdays
+                : undefined,
+            until:
+              draft.repeatUntil && draft.repeatUntil >= draft.startDate
+                ? draft.repeatUntil
+                : undefined,
+            reminderTime: draft.reminderTime || undefined,
+          }
+        : undefined;
+
     if (draft.id) {
       updateData((prev) => ({
         ...prev,
         todos: prev.todos.map((t) => {
           if (t.id !== draft.id) return t;
-          const reminderChanged = (t.reminderAt || "") !== draft.reminderAt;
-          return {
+          const nextExcluded =
+            nextRecurrence && draft.excludedDates.length > 0
+              ? [...draft.excludedDates].sort()
+              : undefined;
+          const baseItem: TodoItem = {
             ...t,
             title: draft.title,
+            content: normalizedContent,
             startDate: draft.startDate || undefined,
             endDate: draft.endDate || draft.startDate || undefined,
             color: draft.color,
-            reminderAt: draft.reminderAt || undefined,
-            reminderFired: reminderChanged ? false : t.reminderFired,
             pinned: draft.pinned,
-            done: draft.done,
-            completedAt: draft.done && !t.done ? now : draft.done ? t.completedAt : undefined,
+            done: nextRecurrence ? false : t.done,
+            completedAt: nextRecurrence ? undefined : t.completedAt,
             calendarOnly: draft.calendarOnly,
+            categoryId: normalizedCategoryId,
+            recurrence: nextRecurrence,
+            completedDates: nextRecurrence ? t.completedDates : undefined,
+            excludedDates: nextExcluded,
             updatedAt: now,
           };
+
+          if (nextRecurrence) {
+            baseItem.reminderAt = nextRecurrence.reminderTime
+              ? computeNextRecurringReminderAt(baseItem, nowDate, true)
+              : undefined;
+            baseItem.reminderFired = false;
+          } else {
+            const reminderChanged = (t.reminderAt || "") !== draft.reminderAt;
+            baseItem.reminderAt = draft.reminderAt || undefined;
+            baseItem.reminderFired = reminderChanged ? false : t.reminderFired;
+          }
+          return baseItem;
         }),
       }));
     } else {
       const created: TodoItem = {
         id: generateId("todo"),
         title: draft.title,
-        done: draft.done,
+        content: normalizedContent,
+        done: false,
         pinned: draft.pinned,
         createdAt: now,
         updatedAt: now,
         startDate: draft.startDate || undefined,
         endDate: draft.endDate || draft.startDate || undefined,
         color: draft.color,
-        reminderAt: draft.reminderAt || undefined,
+        reminderAt: nextRecurrence ? undefined : draft.reminderAt || undefined,
         reminderFired: false,
         calendarOnly: draft.calendarOnly,
+        categoryId: normalizedCategoryId,
+        recurrence: nextRecurrence,
       };
+      if (nextRecurrence?.reminderTime) {
+        created.reminderAt = computeNextRecurringReminderAt(created, nowDate, true);
+      }
       updateData((prev) => ({
         ...prev,
         todos: [created, ...prev.todos],
       }));
     }
   };
+
+  // In-window keyboard shortcuts (Ctrl+N new todo, Ctrl+1/2/3 calendar views, Esc collapse)
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (document.querySelector("dialog[open]")) return;
+      const mod = e.ctrlKey || e.metaKey;
+      const key = e.key.toLowerCase();
+
+      if (mod && !e.altKey && key === "n") {
+        e.preventDefault();
+        if (e.shiftKey) {
+          openNewTodoDialog();
+        } else {
+          setActiveTab("todo");
+          setTodoSidebarHidden(false);
+          setTimeout(() => addInputRef.current?.focus(), 20);
+        }
+        return;
+      }
+
+      if (mod && !e.shiftKey && !e.altKey && calendarExpanded) {
+        if (key === "1") {
+          e.preventDefault();
+          const now = new Date();
+          const curToday = toDateKey(now);
+          setViewYear(now.getFullYear());
+          setViewMonth(now.getMonth() + 1);
+          setWeekAnchorKey(curToday);
+          setCalView("day");
+          return;
+        }
+        if (key === "2") {
+          e.preventDefault();
+          setCalView("week");
+          return;
+        }
+        if (key === "3") {
+          e.preventDefault();
+          setCalView("month");
+          return;
+        }
+      }
+
+      if (e.key === "Escape" && expandedTodoId) {
+        e.preventDefault();
+        flushPendingSave();
+        setExpandedTodoId(null);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [calendarExpanded, expandedTodoId, flushPendingSave, openNewTodoDialog]);
 
   const navigateCalendar = (delta: number) => {
     if (calView === "day") {
@@ -539,7 +1086,13 @@ export function TodoCalendarWindow() {
     return <div className="widget-shell" />;
   }
 
-  const maxVisibleLanes = calView === "week" ? 10 : 3;
+  // Dynamically compute visible bar lanes from measured grid height so bars never spill across rows
+  const effectiveGridH = gridBodyHeight > 0 ? gridBodyHeight : 366;
+  const monthRowH = effectiveGridH / 6;
+  const monthAvailH = Math.max(18, monthRowH - 24);
+  const monthFullLanes = Math.max(1, Math.floor((monthAvailH + 2) / 18));
+  const monthOverflowLanes = Math.max(1, Math.floor((monthAvailH - 16 + 2) / 18));
+  const weekMaxLanes = Math.max(2, Math.floor((Math.max(30, effectiveGridH - 32) + 4) / 26));
 
   return (
     <div className={`widget-shell ${locked ? "is-locked" : ""}`}>
@@ -550,8 +1103,23 @@ export function TodoCalendarWindow() {
         }`}
         style={{ "--todo-pane-width": `${todoPaneWidth}px` } as React.CSSProperties}
       >
-        {/* Left Column: Todo / Done */}
-        <section className="todo-column" aria-label="待办清单">
+        {/* Left Column: Todo List / Done + Collapsible Category Drawer */}
+        <section className="todo-column" aria-label="Todo List">
+          <CategoryDrawer
+            open={drawerOpen}
+            activeFilter={categoryFilter}
+            categories={categories}
+            counts={categoryCounts}
+            onSelectFilter={(filter) => {
+              setCategoryFilter(filter);
+              setActiveTab("todo");
+            }}
+            onClose={() => setDrawerOpen(false)}
+            onAddCategory={handleAddCategory}
+            onRenameCategory={handleRenameCategory}
+            onDeleteCategory={handleDeleteCategory}
+          />
+
           <header
             className={`widget-header ${locked ? "is-locked" : ""}`}
             onMouseDown={handleHeaderMouseDown}
@@ -559,17 +1127,41 @@ export function TodoCalendarWindow() {
             <div className="header-tabs">
               <button
                 type="button"
-                className={`tab-btn ${activeTab === "todo" ? "is-active" : ""}`}
-                onClick={() => setActiveTab("todo")}
+                className={`icon-btn drawer-menu-btn ${drawerOpen ? "is-active" : ""}`}
+                title="展开分类抽屉"
+                aria-label="展开分类抽屉"
+                aria-expanded={drawerOpen}
+                onClick={() => setDrawerOpen((o) => !o)}
               >
-                待办清单
+                <Menu size={15} />
+              </button>
+              <button
+                type="button"
+                className={`tab-btn ${activeTab === "todo" ? "is-active" : ""}`}
+                title={
+                  activeTab === "todo"
+                    ? "点击切换分类视图"
+                    : `切回 ${activeFilterLabel}`
+                }
+                onClick={() => {
+                  if (activeTab === "todo") {
+                    setDrawerOpen((o) => !o);
+                  } else {
+                    setActiveTab("todo");
+                  }
+                }}
+              >
+                {activeFilterLabel}
               </button>
               <button
                 type="button"
                 className={`tab-btn ${activeTab === "done" ? "is-active" : ""}`}
-                onClick={() => setActiveTab("done")}
+                onClick={() => {
+                  setDrawerOpen(false);
+                  setActiveTab("done");
+                }}
               >
-                归档
+                Done
               </button>
             </div>
 
@@ -577,13 +1169,9 @@ export function TodoCalendarWindow() {
               <button
                 type="button"
                 className="icon-btn"
-                title="新建待办"
-                aria-label="新建待办"
-                onClick={() => {
-                  setActiveTab("todo");
-                  setShowAddBox(true);
-                  setTimeout(() => addInputRef.current?.focus(), 20);
-                }}
+                title="新建详细 Todo / 日程（支持内容、分类、排程与重复）"
+                aria-label="新建详细 Todo"
+                onClick={openNewTodoDialog}
               >
                 <Plus size={16} />
               </button>
@@ -601,6 +1189,16 @@ export function TodoCalendarWindow() {
                     }}
                   >
                     <CalendarDays size={15} />
+                  </button>
+                  <button
+                    type="button"
+                    className={`icon-btn ${notesVisible ? "is-active" : ""}`}
+                    title={notesVisible ? "关闭便签窗口" : "打开便签窗口"}
+                    aria-label={notesVisible ? "关闭便签窗口" : "打开便签窗口"}
+                    aria-pressed={notesVisible}
+                    onClick={() => toggleWindowVisible("notes", !notesVisible)}
+                  >
+                    <StickyNote size={14} />
                   </button>
                   <button
                     type="button"
@@ -635,149 +1233,326 @@ export function TodoCalendarWindow() {
           </header>
 
           {/* Quick Add Input */}
-          {(showAddBox || activeTab === "todo") && activeTab === "todo" && (
+          {activeTab === "todo" && (
             <form className="todo-add-form" onSubmit={handleAddTodo}>
-              <input
+              <AutoGrowTitle
                 ref={addInputRef}
                 className="todo-add-input"
-                type="text"
                 value={newTitle}
-                placeholder="输入待办，按 Enter 添加…"
-                onChange={(e) => setNewTitle(e.target.value)}
+                placeholder={
+                  categoryFilter === "all"
+                    ? "快速添加 Todo，按 Enter 录入…"
+                    : `添加到「${activeFilterLabel}」，按 Enter…`
+                }
+                onChangeValue={setNewTitle}
+                onEnter={submitNewTodo}
               />
             </form>
           )}
 
-          {/* Todo Rows */}
+          {/* Todo Rows (Microsoft To Do style: left circle check + right star) */}
           <div className="todo-list scroller">
             {todoList.length === 0 ? (
               <div className="todo-empty">
                 {activeTab === "todo"
-                  ? "暂无待办，在上方输入内容按回车即可快速记录"
-                  : "暂无已归档待办"}
+                  ? categoryFilter === "all"
+                    ? "暂无 Todo，在上方输入标题按回车即可快速记录"
+                    : `「${activeFilterLabel}」下暂无未完成项`
+                  : "暂无已完成项"}
               </div>
             ) : (
               todoList.map((item) => {
-                const badge = getCountdownBadge(item.startDate, item.endDate, item.done);
-                const isEditing = editingTodoId === item.id;
+                const isRecurring = Boolean(item.recurrence && item.startDate);
+                const activeOccDate = isRecurring
+                  ? getActiveOccurrenceDate(item, todayKey)
+                  : item.startDate;
+                const spanDays = getEffectiveSpanDays(item);
+                const effectiveEnd =
+                  activeOccDate && spanDays > 0
+                    ? addDaysToKey(activeOccDate, spanDays)
+                    : activeOccDate;
+                const badge = activeOccDate
+                  ? getCountdownBadge(activeOccDate, effectiveEnd || undefined, item.done)
+                  : null;
+                const repeatSummary = isRecurring
+                  ? formatRecurrenceSummary(item.recurrence, item.startDate)
+                  : "";
+                const isExpanded = expandedTodoId === item.id;
+                const isCompleting = Boolean(completingIds[item.id]);
                 const isDraggingThis = activeDrag?.todoId === item.id;
+                const itemCategory = item.categoryId ? categoryMap.get(item.categoryId) : undefined;
+                const showCategoryChip =
+                  Boolean(itemCategory) &&
+                  (!categoryFilter.startsWith("cat:") || activeTab === "done");
+                const firstContentLine = item.content
+                  ?.trim()
+                  .split(/\r?\n/)
+                  .find((l) => l.trim())
+                  ?.trim();
+                const expandedUrls = isExpanded
+                  ? extractUrls(`${item.title}\n${item.content || ""}`)
+                  : [];
+
                 return (
                   <div
                     key={item.id}
                     className={`todo-row ${item.done ? "is-done" : ""} ${
-                      isDraggingThis ? "is-dragging" : ""
+                      isCompleting ? "is-completing" : ""
+                    } ${isDraggingThis ? "is-dragging" : ""} ${
+                      isExpanded ? "is-expanded" : ""
                     }`}
                   >
-                    <div
-                      className="todo-bullet-handle"
+                    <button
+                      type="button"
+                      className={`todo-check-circle ${
+                        item.done || isCompleting ? "is-checked" : ""
+                      }`}
                       title={
-                        calendarExpanded && !item.done
-                          ? "按住圆点可拖动到右侧日历排程"
-                          : undefined
+                        isRecurring && activeOccDate
+                          ? `一键完成本次（${activeOccDate.slice(5)}）并进入下一期`
+                          : item.done
+                            ? "点击恢复至 Todo List"
+                            : "一键标记完成（移入 Done）"
                       }
-                      onPointerDown={(e) => {
-                        if (!item.done && !isEditing) {
-                          e.preventDefault();
-                          beginPointerDrag(item, e, 3, false);
-                        }
+                      aria-label={item.done ? "恢复至 Todo List" : "标记完成"}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        if (e.detail > 0) e.currentTarget.blur();
+                        handleCheckCircleClick(item);
                       }}
                     >
-                      <span className={`todo-dot ${item.pinned ? "is-pinned" : ""}`} />
-                    </div>
+                      <Check size={10} strokeWidth={3} />
+                    </button>
 
                     <div
                       className="todo-content"
                       onPointerDown={(e) => {
-                        if (!item.done && !isEditing && calendarExpanded) {
+                        if (!item.done && !isExpanded && calendarExpanded) {
                           beginPointerDrag(item, e, 8, false);
                         }
                       }}
-                      onDoubleClick={() => {
-                        setEditingTodoId(item.id);
-                        setEditingTodoTitle(item.title);
+                      onClick={(e) => {
+                        if (suppressNextBarClickRef.current) return;
+                        if (
+                          (e.target as HTMLElement).closest("input, textarea, button, select")
+                        ) {
+                          return;
+                        }
+                        if (isExpanded) {
+                          flushPendingSave();
+                          setExpandedTodoId(null);
+                        } else {
+                          if (expandedTodoId) flushPendingSave();
+                          setExpandedTodoId(item.id);
+                        }
                       }}
                     >
-                      {isEditing ? (
-                        <input
-                          className="todo-inline-input"
-                          value={editingTodoTitle}
-                          autoFocus
-                          onChange={(e) => setEditingTodoTitle(e.target.value)}
-                          onBlur={commitInlineEdit}
-                          onKeyDown={(e) => {
-                            if (e.key === "Enter") commitInlineEdit();
-                            if (e.key === "Escape") {
-                              setEditingTodoId(null);
-                              setEditingTodoTitle("");
+                      {isExpanded ? (
+                        <div className="todo-detail-panel">
+                          <AutoGrowTitle
+                            className="todo-detail-title"
+                            value={item.title}
+                            placeholder="Todo 标题…"
+                            onChangeValue={(title) =>
+                              handleUpdateTodoInline(item.id, { title })
                             }
-                          }}
-                        />
+                            onEnter={() => {
+                              flushPendingSave();
+                              setExpandedTodoId(null);
+                            }}
+                            onBlur={flushPendingSave}
+                            onKeyDown={(e) => {
+                              if (e.key === "Escape") {
+                                e.stopPropagation();
+                                flushPendingSave();
+                                setExpandedTodoId(null);
+                              }
+                            }}
+                          />
+                          <textarea
+                            className="todo-detail-textarea scroller"
+                            rows={3}
+                            value={item.content ?? ""}
+                            placeholder="填写详细内容、备注或网址链接…"
+                            autoFocus={!item.content}
+                            onChange={(e) =>
+                              handleUpdateTodoInline(item.id, { content: e.target.value })
+                            }
+                            onBlur={flushPendingSave}
+                            onKeyDown={(e) => {
+                              if (e.key === "Escape") {
+                                e.stopPropagation();
+                                flushPendingSave();
+                                setExpandedTodoId(null);
+                              }
+                            }}
+                          />
+                          {expandedUrls.length > 0 && (
+                            <div className="note-links-strip" style={{ marginTop: 2 }}>
+                              {expandedUrls.map((url) => (
+                                <button
+                                  key={url}
+                                  type="button"
+                                  className="detected-link-btn"
+                                  title={`打开链接: ${url}`}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    openExternalUrl(url);
+                                  }}
+                                >
+                                  <ExternalLink size={11} />
+                                  <span>{url.replace(/^https?:\/\//, "")}</span>
+                                </button>
+                              ))}
+                            </div>
+                          )}
+                          <div className="todo-detail-footer">
+                            <span className="todo-detail-meta">
+                              <select
+                                aria-label="所属分类"
+                                className="todo-detail-cat-select"
+                                value={item.categoryId || ""}
+                                onClick={(e) => e.stopPropagation()}
+                                onChange={(e) =>
+                                  handleUpdateTodoInline(
+                                    item.id,
+                                    { categoryId: e.target.value || undefined },
+                                    0
+                                  )
+                                }
+                              >
+                                <option value="">无分类</option>
+                                {categories.map((c) => (
+                                  <option key={c.id} value={c.id}>
+                                    {c.name}
+                                  </option>
+                                ))}
+                              </select>
+                            </span>
+                            <div className="todo-detail-btns">
+                              <button
+                                type="button"
+                                className="todo-mini-link"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  flushPendingSave();
+                                  openScheduleForTodo(item);
+                                }}
+                              >
+                                排程 / 重复
+                              </button>
+                              <button
+                                type="button"
+                                className="todo-mini-link"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  flushPendingSave();
+                                  setExpandedTodoId(null);
+                                }}
+                              >
+                                收起
+                              </button>
+                            </div>
+                          </div>
+                        </div>
                       ) : (
                         <>
-                          <span className="todo-title">{item.title}</span>
-                          {badge && (
-                            <span className={`countdown-pill variant-${badge.variant}`}>
-                              {badge.text}
-                            </span>
-                          )}
-                          {item.reminderAt && !item.done && !item.reminderFired && (
-                            <span
-                              className="reminder-mini"
-                              title={`提醒：${item.reminderAt.replace("T", " ")}`}
-                            >
-                              <Bell size={11} />
-                            </span>
+                          <div className="todo-title-line">
+                            <span className="todo-title">{item.title}</span>
+                            {showCategoryChip && itemCategory && (
+                              <span className="todo-cat-badge">
+                                <span
+                                  className="todo-cat-dot"
+                                  style={{ backgroundColor: itemCategory.color || "#38bdf8" }}
+                                />
+                                {itemCategory.name}
+                              </span>
+                            )}
+                            {isRecurring && (
+                              <span className="todo-repeat-badge" title={`重复：${repeatSummary}`}>
+                                <Repeat size={10} />
+                              </span>
+                            )}
+                            {badge ? (
+                              <span className={`countdown-pill variant-${badge.variant}`}>
+                                {badge.text}
+                              </span>
+                            ) : isRecurring && !activeOccDate ? (
+                              <span className="countdown-pill variant-future">已结束</span>
+                            ) : null}
+                            {item.reminderAt && !item.done && !item.reminderFired && (
+                              <span
+                                className="reminder-mini"
+                                title={
+                                  item.recurrence?.reminderTime
+                                    ? `周期提醒：每次 ${item.recurrence.reminderTime}`
+                                    : `提醒：${item.reminderAt.replace("T", " ")}`
+                                }
+                              >
+                                <Bell size={11} />
+                              </span>
+                            )}
+                          </div>
+                          {firstContentLine && (
+                            <div className="todo-content-preview" title={item.content}>
+                              {firstContentLine}
+                            </div>
                           )}
                         </>
                       )}
                     </div>
 
-                    {!isEditing && (
-                      <div className="todo-hover-actions">
-                        <button
-                          type="button"
-                          className="circle-action act-done"
-                          title={item.done ? "恢复至待办" : "标记完成并归档"}
-                          aria-label={item.done ? "恢复至待办" : "标记完成"}
-                          onClick={() => handleToggleDone(item.id)}
-                        >
-                          {item.done ? (
-                            <RotateCcw size={11} />
-                          ) : (
-                            <Check size={12} strokeWidth={2.8} />
-                          )}
-                        </button>
-                        {!item.done && (
-                          <>
-                            <button
-                              type="button"
-                              className="circle-action act-pin"
-                              title={item.pinned ? "取消置顶" : "置顶标黄"}
-                              aria-label="切换置顶"
-                              onClick={() => handleTogglePin(item.id)}
-                            >
-                              <ArrowUp size={12} strokeWidth={2.6} />
-                            </button>
+                    {!isExpanded && (
+                      <div className="todo-row-right">
+                        <div className="todo-inline-hover-btns">
+                          {!item.done && (
                             <button
                               type="button"
                               className="circle-action act-schedule"
-                              title="设置日期 / 跨天色条 / 提醒"
-                              aria-label="排程与提醒"
-                              onClick={() => openScheduleForTodo(item)}
+                              title="设置日期 / 周期重复 / 提醒"
+                              aria-label="排程与重复"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                openScheduleForTodo(item);
+                              }}
                             >
                               <Calendar size={11} />
                             </button>
-                          </>
+                          )}
+                          <button
+                            type="button"
+                            className="circle-action act-delete"
+                            title="删除"
+                            aria-label="删除 Todo"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              handleDeleteTodo(item.id);
+                            }}
+                          >
+                            <X size={12} strokeWidth={2.6} />
+                          </button>
+                        </div>
+
+                        {!item.done && (
+                          <button
+                            type="button"
+                            className={`todo-star-btn ${item.pinned ? "is-starred" : ""}`}
+                            title={item.pinned ? "取消重要标星" : "标为重要（置顶）"}
+                            aria-label="切换重要标星"
+                            aria-pressed={item.pinned}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              if (e.detail > 0) e.currentTarget.blur();
+                              handleTogglePin(item.id);
+                            }}
+                          >
+                            <Star
+                              size={13}
+                              fill={item.pinned ? "currentColor" : "none"}
+                              strokeWidth={2}
+                            />
+                          </button>
                         )}
-                        <button
-                          type="button"
-                          className="circle-action act-delete"
-                          title="删除"
-                          aria-label="删除待办"
-                          onClick={() => handleDeleteTodo(item.id)}
-                        >
-                          <X size={12} strokeWidth={2.6} />
-                        </button>
                       </div>
                     )}
                   </div>
@@ -787,7 +1562,7 @@ export function TodoCalendarWindow() {
           </div>
 
           {calendarExpanded && activeTab === "todo" && (
-            <div className="todo-drag-hint">按住圆点可拖动到右侧日历规划日程</div>
+            <div className="todo-drag-hint">点左侧圆圈完成 · 单击填内容 · 拖动条目到日历排程</div>
           )}
         </section>
 
@@ -943,6 +1718,16 @@ export function TodoCalendarWindow() {
                 </button>
                 <button
                   type="button"
+                  className={`icon-btn ${notesVisible ? "is-active" : ""}`}
+                  title={notesVisible ? "关闭便签窗口" : "打开便签窗口"}
+                  aria-label={notesVisible ? "关闭便签窗口" : "打开便签窗口"}
+                  aria-pressed={notesVisible}
+                  onClick={() => toggleWindowVisible("notes", !notesVisible)}
+                >
+                  <StickyNote size={14} />
+                </button>
+                <button
+                  type="button"
                   className={`icon-btn ${alwaysOnTop ? "is-active" : ""}`}
                   title={alwaysOnTop ? "取消置顶（回到桌面底层）" : "临时置顶窗口"}
                   aria-label="切换窗口置顶"
@@ -1036,18 +1821,32 @@ export function TodoCalendarWindow() {
                     <div className="todo-empty">
                       当天暂无日程安排
                       <br />
-                      可从左侧按住圆点拖入待办，或双击此处快速新建
+                      可从左侧按住圆点拖入 Todo，或双击此处快速新建
                     </div>
                   ) : (
-                    singleDayDetail.items.map((item) => {
+                    singleDayDetail.items.map((occ) => {
+                      const item = occ.todo;
                       const barColor = item.color || (item.pinned ? "#F59E0B" : "#0EA5E9");
-                      const isMultiDay =
-                        item.startDate && item.endDate && item.endDate > item.startDate;
+                      const isMultiDay = occ.endDate > occ.startDate;
+                      const repeatSummary = occ.isRecurring
+                        ? formatRecurrenceSummary(item.recurrence, item.startDate)
+                        : "";
+                      const firstLine = item.content
+                        ?.trim()
+                        .split(/\r?\n/)
+                        .find((l) => l.trim())
+                        ?.trim();
+                      const reminderDisplay = occ.isRecurring
+                        ? item.recurrence?.reminderTime
+                        : item.reminderAt?.replace("T", " ");
+
                       return (
                         <div
-                          key={item.id}
-                          className={`day-event-card ${item.done ? "is-done" : ""}`}
-                          onClick={() => openScheduleForTodo(item)}
+                          key={occ.occurrenceKey}
+                          className={`day-event-card ${occ.done ? "is-done" : ""}`}
+                          onClick={() =>
+                            openScheduleForTodo(item, occ.isRecurring ? occ.startDate : undefined)
+                          }
                         >
                           <span
                             className="day-event-accent"
@@ -1059,28 +1858,52 @@ export function TodoCalendarWindow() {
                             style={{
                               width: 19,
                               height: 19,
-                              background: item.done ? "#22c55e" : "rgba(255,255,255,0.14)",
+                              background: occ.done ? "#22c55e" : "rgba(255,255,255,0.14)",
                             }}
-                            title={item.done ? "恢复未完成" : "标记完成"}
+                            title={
+                              occ.done
+                                ? occ.isRecurring
+                                  ? "取消当天完成"
+                                  : "恢复未完成"
+                                : occ.isRecurring
+                                  ? "标记当天完成"
+                                  : "标记完成"
+                            }
                             onClick={(e) => {
                               e.stopPropagation();
-                              handleToggleDone(item.id);
+                              handleToggleDone(item.id, occ.isRecurring ? occ.startDate : undefined);
                             }}
                           >
                             <Check size={11} strokeWidth={2.8} />
                           </button>
                           <div className="day-event-body">
-                            <div className="day-event-title">{item.title}</div>
+                            <div className="day-event-title">
+                              <span>{item.title}</span>
+                              {occ.isRecurring && (
+                                <span
+                                  className="todo-repeat-badge"
+                                  title={`重复：${repeatSummary}`}
+                                >
+                                  <Repeat size={10} />
+                                </span>
+                              )}
+                            </div>
+                            {firstLine && (
+                              <div className="day-event-preview" title={item.content}>
+                                {firstLine}
+                              </div>
+                            )}
                             <div className="day-event-meta">
                               {isMultiDay && (
                                 <span>
-                                  {item.startDate?.slice(5)} ~ {item.endDate?.slice(5)}
+                                  {occ.startDate.slice(5)} ~ {occ.endDate.slice(5)}
                                 </span>
                               )}
-                              {item.reminderAt && (
+                              {repeatSummary && <span>{repeatSummary}</span>}
+                              {reminderDisplay && (
                                 <span className="reminder-mini" style={{ marginLeft: 0 }}>
                                   <Bell size={11} />
-                                  {item.reminderAt.replace("T", " ")}
+                                  {reminderDisplay}
                                 </span>
                               )}
                             </div>
@@ -1101,12 +1924,18 @@ export function TodoCalendarWindow() {
                   ))}
                 </div>
 
-                <div className="cal-grid-body">
+                <div ref={calGridBodyRef} className="cal-grid-body">
                   {calendarWeeks.map((week, wi) => {
-                    const visibleSegments = week.segments.filter((s) => s.lane < maxVisibleLanes);
+                    const weekVisibleLanes =
+                      calView === "week"
+                        ? weekMaxLanes
+                        : week.maxLanes > monthFullLanes
+                          ? monthOverflowLanes
+                          : monthFullLanes;
+                    const visibleSegments = week.segments.filter((s) => s.lane < weekVisibleLanes);
                     const overflowByCol = [0, 0, 0, 0, 0, 0, 0];
                     for (const seg of week.segments) {
-                      if (seg.lane >= maxVisibleLanes) {
+                      if (seg.lane >= weekVisibleLanes) {
                         for (let c = seg.startCol; c < seg.startCol + seg.span && c < 7; c++) {
                           overflowByCol[c] += 1;
                         }
@@ -1144,26 +1973,38 @@ export function TodoCalendarWindow() {
                                       </span>
                                     )}
                                   </span>
-                                  <span className="cal-lunar">{day.lunarLabel}</span>
-                                </div>
-
-                                {day.festivalTag && (
-                                  <span className="cal-festival-tag" title={day.festivalTag}>
-                                    {day.festivalTag}
+                                  <span
+                                    className={`cal-lunar ${
+                                      day.festivalTag
+                                        ? "is-festival"
+                                        : day.isSolarTerm
+                                          ? "is-jieqi"
+                                          : ""
+                                    }`}
+                                    title={
+                                      day.festivalTag
+                                        ? `${day.festivalTag} · ${day.lunarLabel}`
+                                        : day.lunarLabel
+                                    }
+                                  >
+                                    {day.festivalTag || day.lunarLabel}
                                   </span>
-                                )}
+                                </div>
 
                                 {hiddenCount > 0 && (
                                   <button
                                     type="button"
                                     className="cal-overflow-more"
-                                    title={`还有 ${hiddenCount} 条日程，点击查看当日全部`}
+                                    title={`还有 ${hiddenCount} 条日程，点击展开当日全部`}
                                     onClick={(e) => {
                                       e.stopPropagation();
-                                      setWeekAnchorKey(day.dateKey);
-                                      setViewYear(day.year);
-                                      setViewMonth(day.month);
-                                      setCalView("day");
+                                      const cell = (e.currentTarget.closest(
+                                        ".cal-day-cell"
+                                      ) || e.currentTarget) as HTMLElement;
+                                      setOverflowPopover({
+                                        dateKey: day.dateKey,
+                                        rect: cell.getBoundingClientRect(),
+                                      });
                                     }}
                                   >
                                     +{hiddenCount}
@@ -1176,36 +2017,57 @@ export function TodoCalendarWindow() {
 
                         {/* Spanning colored event bars layer */}
                         <div className="cal-bars-layer">
-                          {visibleSegments.map((seg) => (
-                            <div
-                              key={`${seg.todo.id}-${seg.startCol}`}
-                              className={`cal-event-bar ${seg.todo.done ? "is-done" : ""} ${
-                                seg.continuesLeft ? "continues-left" : ""
-                              } ${seg.continuesRight ? "continues-right" : ""}`}
-                              style={{
-                                gridColumn: `${seg.startCol + 1} / span ${seg.span}`,
-                                gridRow: seg.lane + 1,
-                                backgroundColor: seg.color,
-                              }}
-                              title={`${seg.todo.title}${
-                                seg.todo.reminderAt
-                                  ? ` (提醒: ${seg.todo.reminderAt.replace("T", " ")})`
-                                  : ""
-                              }`}
-                              onPointerDown={(e) => {
-                                e.stopPropagation();
-                                beginPointerDrag(seg.todo, e, 5, true);
-                              }}
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                if (suppressNextBarClickRef.current) return;
-                                openScheduleForTodo(seg.todo);
-                              }}
-                            >
-                              <span className="cal-event-dot" />
-                              <span className="cal-event-label">{seg.todo.title}</span>
-                            </div>
-                          ))}
+                          {visibleSegments.map((seg) => {
+                            const repeatHint = seg.isRecurring
+                              ? ` · ${formatRecurrenceSummary(seg.todo.recurrence, seg.todo.startDate)}`
+                              : "";
+                            const remHint = seg.isRecurring
+                              ? seg.todo.recurrence?.reminderTime
+                                ? ` (每次 ${seg.todo.recurrence.reminderTime} 提醒)`
+                                : ""
+                              : seg.todo.reminderAt
+                                ? ` (提醒: ${seg.todo.reminderAt.replace("T", " ")})`
+                                : "";
+                            return (
+                              <div
+                                key={`${seg.occurrenceKey}-${seg.startCol}`}
+                                className={`cal-event-bar ${seg.done ? "is-done" : ""} ${
+                                  seg.continuesLeft ? "continues-left" : ""
+                                } ${seg.continuesRight ? "continues-right" : ""}`}
+                                style={{
+                                  gridColumn: `${seg.startCol + 1} / span ${seg.span}`,
+                                  gridRow: seg.lane + 1,
+                                  backgroundColor: seg.color,
+                                }}
+                                title={`${seg.todo.title}${repeatHint}${remHint}`}
+                                onPointerDown={(e) => {
+                                  e.stopPropagation();
+                                  beginPointerDrag(
+                                    seg.todo,
+                                    e,
+                                    5,
+                                    true,
+                                    seg.isRecurring ? seg.occurrenceStartDate : seg.todo.startDate
+                                  );
+                                }}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  if (suppressNextBarClickRef.current) return;
+                                  openScheduleForTodo(
+                                    seg.todo,
+                                    seg.isRecurring ? seg.occurrenceStartDate : undefined
+                                  );
+                                }}
+                              >
+                                {seg.isRecurring ? (
+                                  <Repeat size={9} className="cal-repeat-icon" />
+                                ) : (
+                                  <span className="cal-event-dot" />
+                                )}
+                                <span className="cal-event-label">{seg.todo.title}</span>
+                              </div>
+                            );
+                          })}
                         </div>
                       </div>
                     );
@@ -1236,14 +2098,33 @@ export function TodoCalendarWindow() {
         </div>
       )}
 
+      {/* Inline Month-view +N Day Overflow Popover */}
+      <DayOverflowPopover
+        detail={overflowDayDetail}
+        anchorRect={overflowPopover?.rect ?? null}
+        onClose={() => setOverflowPopover(null)}
+        onToggleDone={handleToggleDone}
+        onEditOccurrence={openScheduleForTodo}
+        onAddEventOnDate={openNewCalendarEvent}
+        onOpenDayView={(dateKey, year, month) => {
+          setWeekAnchorKey(dateKey);
+          setViewYear(year);
+          setViewMonth(month);
+          setCalView("day");
+        }}
+      />
+
       {/* Event / Schedule Dialog */}
       <EventDialog
         open={eventDialogOpen}
         draft={eventDraft}
+        categories={categories}
         onClose={() => setEventDialogOpen(false)}
         onSave={handleSaveEvent}
         onDelete={handleDeleteTodo}
         onClearSchedule={handleClearSchedule}
+        onSkipOccurrence={handleSkipOccurrence}
+        onToggleCompleteNow={handleToggleDone}
       />
 
       {/* Settings Dialog */}
@@ -1254,6 +2135,7 @@ export function TodoCalendarWindow() {
         dataDir={dataDir}
         isCustomDataDir={isCustomDataDir}
         autostartEnabled={autostartEnabled}
+        notesVisible={notesVisible}
         onUpdateSettings={(patch, debounceMs) =>
           updateData(
             (prev) => ({
@@ -1264,10 +2146,19 @@ export function TodoCalendarWindow() {
           )
         }
         onUpdateAutostart={updateAutostart}
+        onToggleNotesVisible={(visible) => toggleWindowVisible("notes", visible)}
         onChangeDataDir={updateDataDir}
         onExportBackup={exportBackup}
         onImportBackup={importBackup}
         onResetPositions={resetPositions}
+      />
+
+      <UndoToast
+        toast={undoToast}
+        onUndo={triggerUndo}
+        onDismiss={dismissUndo}
+        onMouseEnter={pauseUndoTimer}
+        onMouseLeave={resumeUndoTimer}
       />
     </div>
   );

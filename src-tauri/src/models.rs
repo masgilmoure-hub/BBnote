@@ -1,10 +1,55 @@
 use serde::{Deserialize, Serialize};
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TodoCategory {
+    pub id: String,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+}
+
+fn default_categories() -> Vec<TodoCategory> {
+    vec![
+        TodoCategory {
+            id: "cat-work".to_string(),
+            name: "工作".to_string(),
+            color: Some("#38BDF8".to_string()),
+        },
+        TodoCategory {
+            id: "cat-life".to_string(),
+            name: "生活".to_string(),
+            color: Some("#4ADE80".to_string()),
+        },
+    ]
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecurrenceRule {
+    /// "daily" | "workdays" | "weekly" | "monthly" | "yearly" | "lunar_yearly"
+    pub frequency: String,
+    /// Repeat interval (>= 1, defaults to 1; e.g. 2 for biweekly / every 2 months)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interval: Option<u32>,
+    /// ISO weekday numbers 1=Mon .. 7=Sun (used when frequency == "weekly")
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub weekdays: Vec<u8>,
+    /// Optional inclusive end date "YYYY-MM-DD"
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub until: Option<String>,
+    /// Optional time-of-day "HH:mm" for recurring reminders
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reminder_time: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TodoItem {
     pub id: String,
     pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content: Option<String>,
     pub done: bool,
     #[serde(default)]
     pub pinned: bool,
@@ -24,6 +69,14 @@ pub struct TodoItem {
     pub reminder_fired: bool,
     #[serde(default)]
     pub calendar_only: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recurrence: Option<RecurrenceRule>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub completed_dates: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub excluded_dates: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub category_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -87,6 +140,8 @@ pub struct BbnoteData {
     pub todos: Vec<TodoItem>,
     #[serde(default)]
     pub notes: Vec<NoteItem>,
+    #[serde(default = "default_categories")]
+    pub categories: Vec<TodoCategory>,
     #[serde(default)]
     pub settings: AppSettings,
 }
@@ -117,7 +172,8 @@ impl Default for BbnoteData {
             todos: vec![
                 TodoItem {
                     id: "welcome-1".to_string(),
-                    title: "欢迎使用小冰贴！按住左侧圆点拖到右侧日历试试排程".to_string(),
+                    title: "欢迎使用小冰贴！点左侧圆圈完成，拖动条目到右侧日历可排程".to_string(),
+                    content: None,
                     done: false,
                     pinned: true,
                     created_at: iso.clone(),
@@ -129,10 +185,15 @@ impl Default for BbnoteData {
                     reminder_at: None,
                     reminder_fired: false,
                     calendar_only: false,
+                    recurrence: None,
+                    completed_dates: Vec::new(),
+                    excluded_dates: Vec::new(),
+                    category_id: None,
                 },
                 TodoItem {
                     id: "welcome-2".to_string(),
                     title: "双击日历任意日期格，可新建跨天彩色日程或定时提醒".to_string(),
+                    content: None,
                     done: false,
                     pinned: false,
                     created_at: iso.clone(),
@@ -144,10 +205,15 @@ impl Default for BbnoteData {
                     reminder_at: None,
                     reminder_fired: false,
                     calendar_only: false,
+                    recurrence: None,
+                    completed_dates: Vec::new(),
+                    excluded_dates: Vec::new(),
+                    category_id: None,
                 },
                 TodoItem {
                     id: "welcome-3".to_string(),
                     title: "跨天日程示例（可点击色条修改日期与颜色）".to_string(),
+                    content: None,
                     done: false,
                     pinned: false,
                     created_at: iso.clone(),
@@ -159,6 +225,10 @@ impl Default for BbnoteData {
                     reminder_at: None,
                     reminder_fired: false,
                     calendar_only: false,
+                    recurrence: None,
+                    completed_dates: Vec::new(),
+                    excluded_dates: Vec::new(),
+                    category_id: None,
                 },
             ],
             notes: vec![NoteItem {
@@ -170,12 +240,13 @@ impl Default for BbnoteData {
                 created_at: display_time.clone(),
                 updated_at: display_time,
             }],
+            categories: default_categories(),
             settings: AppSettings::default(),
         }
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WindowGeometry {
     pub x: i32,

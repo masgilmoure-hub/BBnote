@@ -2,8 +2,9 @@ mod desktop;
 mod models;
 mod storage;
 
-use crate::models::{BbnoteData, BootstrapPayload, WindowGeometry, WindowLocalState};
+use crate::models::{BbnoteData, BootstrapPayload, RecurrenceRule, TodoItem, WindowGeometry, WindowLocalState};
 use crate::storage::StorageManager;
+use chrono::{Datelike, NaiveDate, NaiveDateTime};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -194,6 +195,16 @@ fn set_window_always_on_top(
 }
 
 #[tauri::command]
+fn set_window_visible(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    label: String,
+    visible: bool,
+) -> Result<WindowLocalState, String> {
+    apply_window_visibility(&app, &state, &label, visible)
+}
+
+#[tauri::command]
 fn toggle_calendar_expanded(
     app: AppHandle,
     state: State<'_, AppState>,
@@ -373,37 +384,125 @@ fn apply_default_positions(app: &AppHandle, state: &AppState) -> Result<WindowLo
     Ok(updated)
 }
 
-fn toggle_window_visibility(app: &AppHandle, label: &str) {
-    let state = app.state::<AppState>();
-    let mut now_visible = true;
+fn resolve_reveal_targets(ws: &WindowLocalState) -> (bool, bool, bool) {
+    if ws.todo_calendar_visible || ws.notes_visible {
+        (ws.todo_calendar_visible, ws.notes_visible, false)
+    } else {
+        // Fallback: if all windows were hidden, bring back the main Todo/Calendar window
+        (true, false, true)
+    }
+}
+
+fn apply_window_visibility(
+    app: &AppHandle,
+    state: &AppState,
+    label: &str,
+    visible: bool,
+) -> Result<WindowLocalState, String> {
+    if label != WIN_TODO && label != WIN_NOTES {
+        return Err(format!("未知窗口标识: {label}"));
+    }
+
     let updated = state.storage.update_window_state(|ws| {
         if label == WIN_TODO {
-            ws.todo_calendar_visible = !ws.todo_calendar_visible;
-            now_visible = ws.todo_calendar_visible;
+            ws.todo_calendar_visible = visible;
         } else if label == WIN_NOTES {
-            ws.notes_visible = !ws.notes_visible;
-            now_visible = ws.notes_visible;
+            ws.notes_visible = visible;
         }
-    });
+    })?;
 
-    if let Ok(ws) = updated {
-        if let Some(win) = app.get_webview_window(label) {
-            if now_visible {
-                let _ = win.unminimize();
-                let _ = win.show();
-                let aot = if label == WIN_TODO {
-                    ws.todo_calendar_always_on_top
+    if let Some(win) = app.get_webview_window(label) {
+        if visible {
+            let work = logical_work_area(&win);
+            let (def_exp, def_col, def_notes) = compute_default_geometries(&win);
+            let stored = if label == WIN_TODO {
+                if updated.calendar_expanded {
+                    updated.todo_expanded_bounds.as_ref()
                 } else {
-                    ws.notes_always_on_top
-                };
-                desktop::configure_desktop_window(&win, aot);
+                    updated.todo_collapsed_bounds.as_ref()
+                }
             } else {
-                let _ = win.hide();
+                updated.notes_bounds.as_ref()
+            };
+            let desired = match stored {
+                Some(g) => clamp_geometry_to_work_area(g, work),
+                None => {
+                    if label == WIN_TODO {
+                        if updated.calendar_expanded {
+                            def_exp
+                        } else {
+                            def_col
+                        }
+                    } else {
+                        def_notes
+                    }
+                }
+            };
+            if stored.map(|g| *g != desired).unwrap_or(true) {
+                state.suppress_geom.store(true, Ordering::SeqCst);
+                apply_geometry(&win, &desired);
+                state.suppress_geom.store(false, Ordering::SeqCst);
             }
+
+            let _ = win.unminimize();
+            let _ = win.show();
+            let aot = if label == WIN_TODO {
+                updated.todo_calendar_always_on_top
+            } else {
+                updated.notes_always_on_top
+            };
+            desktop::configure_desktop_window(&win, aot);
+            desktop::reveal_desktop_window(&win, aot);
+        } else {
+            let _ = win.hide();
         }
-        state.sync_tray_checks(&ws);
-        let _ = app.emit("bbnote://window-state-updated", ws);
     }
+
+    state.sync_tray_checks(&updated);
+    let _ = app.emit("bbnote://window-state-updated", updated.clone());
+    Ok(updated)
+}
+
+fn reveal_existing_windows(app: &AppHandle) {
+    let Some(state) = app.try_state::<AppState>() else {
+        return;
+    };
+    let ws = state.storage.get_window_state();
+    let (reveal_todo, reveal_notes, fallback_open_todo) = resolve_reveal_targets(&ws);
+    if fallback_open_todo {
+        let _ = apply_window_visibility(app, &state, WIN_TODO, true);
+        return;
+    }
+
+    if reveal_todo {
+        if let Some(w) = app.get_webview_window(WIN_TODO) {
+            let _ = w.unminimize();
+            let _ = w.show();
+            desktop::configure_desktop_window(&w, ws.todo_calendar_always_on_top);
+            desktop::reveal_desktop_window(&w, ws.todo_calendar_always_on_top);
+        }
+    }
+    if reveal_notes {
+        if let Some(w) = app.get_webview_window(WIN_NOTES) {
+            let _ = w.unminimize();
+            let _ = w.show();
+            desktop::configure_desktop_window(&w, ws.notes_always_on_top);
+            desktop::reveal_desktop_window(&w, ws.notes_always_on_top);
+        }
+    }
+}
+
+fn toggle_window_visibility(app: &AppHandle, label: &str) {
+    let state = app.state::<AppState>();
+    let ws = state.storage.get_window_state();
+    let currently_visible = if label == WIN_TODO {
+        ws.todo_calendar_visible
+    } else if label == WIN_NOTES {
+        ws.notes_visible
+    } else {
+        return;
+    };
+    let _ = apply_window_visibility(app, &state, label, !currently_visible);
 }
 
 fn toggle_lock_all(app: &AppHandle) {
@@ -424,31 +523,198 @@ fn toggle_lock_all(app: &AppHandle) {
     }
 }
 
-fn parse_reminder_datetime(raw: &str) -> Option<chrono::NaiveDateTime> {
+fn parse_reminder_datetime(raw: &str) -> Option<NaiveDateTime> {
     let trimmed = raw.trim();
-    chrono::NaiveDateTime::parse_from_str(trimmed, "%Y-%m-%dT%H:%M")
-        .or_else(|_| chrono::NaiveDateTime::parse_from_str(trimmed, "%Y-%m-%dT%H:%M:%S"))
+    NaiveDateTime::parse_from_str(trimmed, "%Y-%m-%dT%H:%M")
+        .or_else(|_| NaiveDateTime::parse_from_str(trimmed, "%Y-%m-%dT%H:%M:%S"))
         .ok()
 }
 
-fn collect_due_reminders(data: &mut BbnoteData, now: chrono::NaiveDateTime) -> Vec<String> {
+fn parse_date_key(raw: &str) -> Option<NaiveDate> {
+    NaiveDate::parse_from_str(raw.trim(), "%Y-%m-%d").ok()
+}
+
+fn days_in_month(year: i32, month: u32) -> u32 {
+    let (next_y, next_m) = if month == 12 {
+        (year + 1, 1)
+    } else {
+        (year, month + 1)
+    };
+    NaiveDate::from_ymd_opt(next_y, next_m, 1)
+        .and_then(|d| d.pred_opt())
+        .map(|d| d.day())
+        .unwrap_or(28)
+}
+
+fn start_of_iso_week(date: NaiveDate) -> NaiveDate {
+    let offset = date.weekday().num_days_from_monday() as u64;
+    date.checked_sub_days(chrono::Days::new(offset)).unwrap_or(date)
+}
+
+/// Returns `Some(true/false)` for solar recurrence rules handled natively in Rust,
+/// or `None` for rules requiring Chinese holiday / lunar tables (`workdays`, `lunar_yearly`).
+fn matches_solar_recurrence(
+    rule: &RecurrenceRule,
+    anchor: NaiveDate,
+    candidate: NaiveDate,
+) -> Option<bool> {
+    if candidate < anchor {
+        return Some(false);
+    }
+    let interval = rule.interval.unwrap_or(1).max(1) as i64;
+    match rule.frequency.as_str() {
+        "daily" => {
+            let days_diff = (candidate - anchor).num_days();
+            Some(days_diff >= 0 && days_diff % interval == 0)
+        }
+        "weekly" => {
+            let anchor_mon = start_of_iso_week(anchor);
+            let cand_mon = start_of_iso_week(candidate);
+            let weeks_diff = (cand_mon - anchor_mon).num_days() / 7;
+            if weeks_diff < 0 || weeks_diff % interval != 0 {
+                return Some(false);
+            }
+            let cand_wd = candidate.weekday().number_from_monday() as u8;
+            if rule.weekdays.is_empty() {
+                Some(cand_wd == anchor.weekday().number_from_monday() as u8)
+            } else {
+                Some(rule.weekdays.contains(&cand_wd))
+            }
+        }
+        "monthly" => {
+            let months_diff =
+                (candidate.year() - anchor.year()) as i64 * 12 + (candidate.month() as i64 - anchor.month() as i64);
+            if months_diff < 0 || months_diff % interval != 0 {
+                return Some(false);
+            }
+            let max_d = days_in_month(candidate.year(), candidate.month());
+            let target_d = anchor.day().min(max_d);
+            Some(candidate.day() == target_d)
+        }
+        "yearly" => {
+            let years_diff = (candidate.year() - anchor.year()) as i64;
+            if years_diff < 0 || years_diff % interval != 0 || candidate.month() != anchor.month() {
+                return Some(false);
+            }
+            let max_d = days_in_month(candidate.year(), candidate.month());
+            let target_d = anchor.day().min(max_d);
+            Some(candidate.day() == target_d)
+        }
+        _ => None,
+    }
+}
+
+fn advance_recurring_reminder(
+    todo: &mut TodoItem,
+    rule: &RecurrenceRule,
+    search_after_date: NaiveDate,
+    time_hhmm: &str,
+) {
+    let Some(anchor) = todo.start_date.as_deref().and_then(parse_date_key) else {
+        todo.reminder_fired = true;
+        return;
+    };
+    let until = rule.until.as_deref().and_then(parse_date_key);
+    let interval = rule.interval.unwrap_or(1).max(1) as u64;
+    let max_lookahead = (400 * interval).min(4000);
+
+    // Search forward for the next matching solar occurrence strictly after `search_after_date`
+    for offset in 1..=max_lookahead {
+        let Some(cand) = search_after_date.checked_add_days(chrono::Days::new(offset)) else {
+            break;
+        };
+        if let Some(end_limit) = until {
+            if cand > end_limit {
+                todo.reminder_fired = true;
+                return;
+            }
+        }
+        match matches_solar_recurrence(rule, anchor, cand) {
+            None => {
+                // Handled by frontend lunar/holiday reconciler
+                todo.reminder_fired = true;
+                return;
+            }
+            Some(false) => continue,
+            Some(true) => {
+                let key = cand.format("%Y-%m-%d").to_string();
+                if todo.excluded_dates.contains(&key) || todo.completed_dates.contains(&key) {
+                    continue;
+                }
+                todo.reminder_at = Some(format!("{key}T{time_hhmm}"));
+                todo.reminder_fired = false;
+                return;
+            }
+        }
+    }
+
+    todo.reminder_fired = true;
+}
+
+fn collect_due_reminders_inner(data: &mut BbnoteData, now: NaiveDateTime) -> (Vec<String>, bool) {
     let mut fired_titles: Vec<String> = Vec::new();
+    let mut changed = false;
+
     for todo in &mut data.todos {
         if todo.done || todo.reminder_fired {
             continue;
         }
-        if let Some(rem) = &todo.reminder_at {
-            if let Some(dt) = parse_reminder_datetime(rem) {
-                let diff_secs = (now - dt).num_seconds();
-                // Fire if due now and not older than 24 hours
-                if diff_secs >= 0 && diff_secs < 86_400 {
-                    todo.reminder_fired = true;
+        let Some(rem) = todo.reminder_at.clone() else {
+            continue;
+        };
+        let Some(dt) = parse_reminder_datetime(&rem) else {
+            continue;
+        };
+
+        let diff_secs = (now - dt).num_seconds();
+        // Fire if due now and not older than 24 hours
+        if diff_secs >= 0 && diff_secs < 86_400 {
+            changed = true;
+            if let Some(rule) = todo.recurrence.clone() {
+                let occ_key = dt.date().format("%Y-%m-%d").to_string();
+                let skipped_or_done = todo.completed_dates.contains(&occ_key)
+                    || todo.excluded_dates.contains(&occ_key);
+                if !skipped_or_done {
                     fired_titles.push(todo.title.clone());
                 }
+                let time_hhmm = rule
+                    .reminder_time
+                    .clone()
+                    .unwrap_or_else(|| dt.format("%H:%M").to_string());
+                advance_recurring_reminder(todo, &rule, dt.date(), &time_hhmm);
+            } else {
+                todo.reminder_fired = true;
+                fired_titles.push(todo.title.clone());
+            }
+        } else if diff_secs >= 86_400 {
+            // Recovery after PC sleep / shutdown > 24h: silently advance recurring reminder
+            // to the next upcoming slot (including today if today's time has not passed yet)
+            if let Some(rule) = todo.recurrence.clone() {
+                changed = true;
+                let time_hhmm = rule
+                    .reminder_time
+                    .clone()
+                    .unwrap_or_else(|| dt.format("%H:%M").to_string());
+                let today_candidate = format!("{}T{time_hhmm}", now.date().format("%Y-%m-%d"));
+                let today_still_ahead = parse_reminder_datetime(&today_candidate)
+                    .map(|today_dt| today_dt > now)
+                    .unwrap_or(false);
+                let search_after = if today_still_ahead {
+                    now.date().pred_opt().unwrap_or(now.date())
+                } else {
+                    now.date()
+                };
+                advance_recurring_reminder(todo, &rule, search_after, &time_hhmm);
             }
         }
     }
-    fired_titles
+
+    (fired_titles, changed)
+}
+
+#[cfg(test)]
+fn collect_due_reminders(data: &mut BbnoteData, now: NaiveDateTime) -> Vec<String> {
+    collect_due_reminders_inner(data, now).0
 }
 
 fn spawn_reminder_loop(app: AppHandle, storage: Arc<StorageManager>) {
@@ -456,20 +722,20 @@ fn spawn_reminder_loop(app: AppHandle, storage: Arc<StorageManager>) {
         std::thread::sleep(Duration::from_secs(15));
         let now = chrono::Local::now().naive_local();
         let mut data = storage.get_data();
-        let fired_titles = collect_due_reminders(&mut data, now);
+        let (fired_titles, changed) = collect_due_reminders_inner(&mut data, now);
 
-        if !fired_titles.is_empty() {
+        if changed {
             if let Ok(saved) = storage.save_data(data) {
                 let _ = app.emit("bbnote://data-updated", saved);
             }
-            for title in fired_titles {
-                let _ = app
-                    .notification()
-                    .builder()
-                    .title("小冰贴 · 日程提醒")
-                    .body(title)
-                    .show();
-            }
+        }
+        for title in fired_titles {
+            let _ = app
+                .notification()
+                .builder()
+                .title("小冰贴 · 日程提醒")
+                .body(title)
+                .show();
         }
     });
 }
@@ -566,23 +832,7 @@ fn setup_tray(app: &AppHandle, ws: &WindowLocalState) -> tauri::Result<TrayHandl
                 ..
             } = event
             {
-                let app = tray.app_handle();
-                let state = app.state::<AppState>();
-                let ws = state.storage.get_window_state();
-                if ws.todo_calendar_visible {
-                    if let Some(w) = app.get_webview_window(WIN_TODO) {
-                        let _ = w.unminimize();
-                        let _ = w.show();
-                        desktop::reveal_desktop_window(&w, ws.todo_calendar_always_on_top);
-                    }
-                }
-                if ws.notes_visible {
-                    if let Some(w) = app.get_webview_window(WIN_NOTES) {
-                        let _ = w.unminimize();
-                        let _ = w.show();
-                        desktop::reveal_desktop_window(&w, ws.notes_always_on_top);
-                    }
-                }
+                reveal_existing_windows(tray.app_handle());
             }
         });
 
@@ -655,7 +905,13 @@ fn initialize_windows(app: &AppHandle, state: &AppState) {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+        reveal_existing_windows(app);
+    }));
+
+    builder
         .plugin(tauri_plugin_autostart::init(
             MacosLauncher::LaunchAgent,
             None,
@@ -737,6 +993,7 @@ pub fn run() {
             save_data,
             set_window_locked,
             set_window_always_on_top,
+            set_window_visible,
             toggle_calendar_expanded,
             set_data_dir,
             export_backup,
@@ -758,6 +1015,7 @@ mod tests {
         TodoItem {
             id: id.to_string(),
             title: title.to_string(),
+            content: None,
             done,
             pinned: false,
             created_at: "2026-12-03T08:00:00Z".to_string(),
@@ -769,6 +1027,10 @@ mod tests {
             reminder_at: reminder_at.map(|s| s.to_string()),
             reminder_fired: fired,
             calendar_only: false,
+            recurrence: None,
+            completed_dates: Vec::new(),
+            excluded_dates: Vec::new(),
+            category_id: None,
         }
     }
 
@@ -812,5 +1074,130 @@ mod tests {
         assert!(clamped.x >= 4 && clamped.y >= 4);
         assert!(clamped.x + clamped.width as i32 <= 1920);
         assert!(clamped.y + clamped.height as i32 <= 1040);
+    }
+
+    #[test]
+    fn test_resolve_reveal_targets_respects_visibility_and_falls_back() {
+        let both_open = WindowLocalState {
+            todo_calendar_visible: true,
+            notes_visible: true,
+            ..Default::default()
+        };
+        assert_eq!(resolve_reveal_targets(&both_open), (true, true, false));
+
+        let notes_closed = WindowLocalState {
+            todo_calendar_visible: true,
+            notes_visible: false,
+            ..Default::default()
+        };
+        assert_eq!(resolve_reveal_targets(&notes_closed), (true, false, false));
+
+        let only_notes_open = WindowLocalState {
+            todo_calendar_visible: false,
+            notes_visible: true,
+            ..Default::default()
+        };
+        assert_eq!(resolve_reveal_targets(&only_notes_open), (false, true, false));
+
+        let all_hidden = WindowLocalState {
+            todo_calendar_visible: false,
+            notes_visible: false,
+            ..Default::default()
+        };
+        assert_eq!(resolve_reveal_targets(&all_hidden), (true, false, true));
+    }
+
+    #[test]
+    fn test_recurring_reminder_advances_and_skips_completed_or_excluded() {
+        let now = NaiveDateTime::parse_from_str("2026-12-04T09:30:00", "%Y-%m-%dT%H:%M:%S")
+            .unwrap();
+
+        // Weekly Mon(1)/Fri(5) starting 2026-12-04 (Fri), next Mon 2026-12-07 is excluded -> jumps to Fri 2026-12-11
+        let mut weekly = sample_todo("rec-weekly", "写周报", Some("2026-12-04T09:30"), false, false);
+        weekly.start_date = Some("2026-12-04".to_string());
+        weekly.recurrence = Some(RecurrenceRule {
+            frequency: "weekly".to_string(),
+            interval: None,
+            weekdays: vec![1, 5],
+            until: None,
+            reminder_time: Some("09:30".to_string()),
+        });
+        weekly.excluded_dates = vec!["2026-12-07".to_string()];
+
+        // Daily task whose today (2026-12-04) was already completed -> should NOT notify, just advance to 2026-12-05
+        let mut done_today = sample_todo("rec-daily", "每日打卡", Some("2026-12-04T09:30"), false, false);
+        done_today.start_date = Some("2026-12-01".to_string());
+        done_today.completed_dates = vec!["2026-12-04".to_string()];
+        done_today.recurrence = Some(RecurrenceRule {
+            frequency: "daily".to_string(),
+            interval: None,
+            weekdays: vec![],
+            until: Some("2026-12-05".to_string()),
+            reminder_time: Some("09:30".to_string()),
+        });
+
+        let mut data = BbnoteData::default();
+        data.todos = vec![weekly, done_today];
+
+        let (fired, changed) = collect_due_reminders_inner(&mut data, now);
+        assert!(changed);
+        assert_eq!(fired, vec!["写周报"]);
+        assert_eq!(data.todos[0].reminder_at.as_deref(), Some("2026-12-11T09:30"));
+        assert!(!data.todos[0].reminder_fired);
+        assert_eq!(data.todos[1].reminder_at.as_deref(), Some("2026-12-05T09:30"));
+        assert!(!data.todos[1].reminder_fired);
+    }
+
+    #[test]
+    fn test_biweekly_interval_and_sleep_over_24h_recovery() {
+        // Biweekly Friday starting 2026-12-04 -> next occurrence must be 2026-12-18
+        let now_fire = NaiveDateTime::parse_from_str("2026-12-04T10:00:00", "%Y-%m-%dT%H:%M:%S")
+            .unwrap();
+        let mut biweekly = sample_todo("biweekly", "双周会", Some("2026-12-04T10:00"), false, false);
+        biweekly.start_date = Some("2026-12-04".to_string());
+        biweekly.recurrence = Some(RecurrenceRule {
+            frequency: "weekly".to_string(),
+            interval: Some(2),
+            weekdays: vec![5],
+            until: None,
+            reminder_time: Some("10:00".to_string()),
+        });
+
+        // Daily reminder slept 25 hours (yesterday 08:00, now 09:30 -> >24h stale!)
+        // Should NOT spam stale notification, and MUST advance to tomorrow 08:00 (since today 08:00 passed)
+        let mut slept_past = sample_todo("slept-past", "晨间打卡", Some("2026-12-03T08:00"), false, false);
+        slept_past.start_date = Some("2026-12-01".to_string());
+        slept_past.recurrence = Some(RecurrenceRule {
+            frequency: "daily".to_string(),
+            interval: Some(1),
+            weekdays: vec![],
+            until: None,
+            reminder_time: Some("08:00".to_string()),
+        });
+
+        // Daily reminder slept 72 hours (Dec 1 18:00, now Dec 4 10:00 -> today 18:00 is still ahead!)
+        // Should silently arm for TODAY Dec 4 18:00!
+        let mut slept_ahead = sample_todo("slept-ahead", "晚间复盘", Some("2026-12-01T18:00"), false, false);
+        slept_ahead.start_date = Some("2026-12-01".to_string());
+        slept_ahead.recurrence = Some(RecurrenceRule {
+            frequency: "daily".to_string(),
+            interval: Some(1),
+            weekdays: vec![],
+            until: None,
+            reminder_time: Some("18:00".to_string()),
+        });
+
+        let mut data = BbnoteData::default();
+        data.todos = vec![biweekly, slept_past, slept_ahead];
+
+        let (fired, changed) = collect_due_reminders_inner(&mut data, now_fire);
+        assert!(changed);
+        assert_eq!(fired, vec!["双周会"]);
+        assert_eq!(data.todos[0].reminder_at.as_deref(), Some("2026-12-18T10:00"));
+        assert!(!data.todos[0].reminder_fired);
+        assert_eq!(data.todos[1].reminder_at.as_deref(), Some("2026-12-05T08:00"));
+        assert!(!data.todos[1].reminder_fired);
+        assert_eq!(data.todos[2].reminder_at.as_deref(), Some("2026-12-04T18:00"));
+        assert!(!data.todos[2].reminder_fired);
     }
 }

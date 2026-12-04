@@ -4,7 +4,9 @@ use tauri::WebviewWindow;
 mod win_impl {
     use std::collections::HashMap;
     use std::ffi::c_void;
+    #[cfg(debug_assertions)]
     use std::fs::OpenOptions;
+    #[cfg(debug_assertions)]
     use std::io::Write;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Mutex, Once, OnceLock};

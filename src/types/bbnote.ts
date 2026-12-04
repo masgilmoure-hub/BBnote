@@ -1,17 +1,44 @@
+export interface TodoCategory {
+  id: string;
+  name: string;
+  color?: string;
+}
+
+export type RecurrenceFrequency =
+  | "daily"
+  | "workdays"
+  | "weekly"
+  | "monthly"
+  | "yearly"
+  | "lunar_yearly";
+
+export interface RecurrenceRule {
+  frequency: RecurrenceFrequency;
+  interval?: number; // >= 1, default 1 (e.g. 2 for biweekly / every 2 months)
+  weekdays?: number[]; // 1=Mon .. 7=Sun (for "weekly")
+  until?: string; // "YYYY-MM-DD"
+  reminderTime?: string; // "HH:mm"
+}
+
 export interface TodoItem {
   id: string;
   title: string;
+  content?: string;
   done: boolean;
   pinned: boolean;
   createdAt: string;
   updatedAt: string;
   completedAt?: string;
   startDate?: string; // "YYYY-MM-DD"
-  endDate?: string;   // "YYYY-MM-DD"
+  endDate?: string; // "YYYY-MM-DD"
   color?: string;
   reminderAt?: string; // "YYYY-MM-DDTHH:mm"
   reminderFired: boolean;
   calendarOnly: boolean;
+  recurrence?: RecurrenceRule;
+  completedDates?: string[];
+  excludedDates?: string[];
+  categoryId?: string;
 }
 
 export interface NoteItem {
@@ -38,6 +65,7 @@ export interface BbnoteData {
   updatedAt: string;
   todos: TodoItem[];
   notes: NoteItem[];
+  categories?: TodoCategory[];
   settings: AppSettings;
 }
 

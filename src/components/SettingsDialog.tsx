@@ -14,8 +14,10 @@ interface SettingsDialogProps {
   dataDir: string;
   isCustomDataDir: boolean;
   autostartEnabled: boolean;
+  notesVisible: boolean;
   onUpdateSettings: (patch: Partial<AppSettings>, debounceMs?: number) => void;
   onUpdateAutostart: (enabled: boolean) => Promise<void>;
+  onToggleNotesVisible: (visible: boolean) => Promise<void>;
   onChangeDataDir: (dir: string | null) => Promise<void>;
   onExportBackup: (path: string) => Promise<void>;
   onImportBackup: (path: string) => Promise<void>;
@@ -29,8 +31,10 @@ export function SettingsDialog({
   dataDir,
   isCustomDataDir,
   autostartEnabled,
+  notesVisible,
   onUpdateSettings,
   onUpdateAutostart,
+  onToggleNotesVisible,
   onChangeDataDir,
   onExportBackup,
   onImportBackup,
@@ -152,6 +156,15 @@ export function SettingsDialog({
     }
   };
 
+  const handleNotesVisible = async (checked: boolean) => {
+    try {
+      await onToggleNotesVisible(checked);
+      setStatusMsg(checked ? "已打开独立便签窗口" : "已关闭独立便签窗口");
+    } catch (err) {
+      setStatusMsg(`切换失败：${String(err)}`);
+    }
+  };
+
   const fontOptions: Array<{ value: FontSizeOption; label: string }> = [
     { value: "sm", label: "紧凑" },
     { value: "md", label: "标准" },
@@ -222,8 +235,16 @@ export function SettingsDialog({
           </div>
         </div>
 
-        {/* Autostart */}
+        {/* Window visibility & Autostart */}
         <div className="field-group">
+          <label className="toggle-row">
+            <span>显示独立便签窗口</span>
+            <input
+              type="checkbox"
+              checked={notesVisible}
+              onChange={(e) => handleNotesVisible(e.target.checked)}
+            />
+          </label>
           <label className="toggle-row">
             <span>开机自动启动小冰贴</span>
             <input

@@ -35,6 +35,13 @@ export async function setWindowAlwaysOnTop(
   return invoke<WindowLocalState>("set_window_always_on_top", { label, alwaysOnTop });
 }
 
+export async function setWindowVisible(
+  label: string,
+  visible: boolean
+): Promise<WindowLocalState> {
+  return invoke<WindowLocalState>("set_window_visible", { label, visible });
+}
+
 export async function toggleCalendarExpanded(expanded: boolean): Promise<WindowLocalState> {
   return invoke<WindowLocalState>("toggle_calendar_expanded", { expanded });
 }

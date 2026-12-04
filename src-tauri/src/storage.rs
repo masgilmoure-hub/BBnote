@@ -429,6 +429,7 @@ mod tests {
                     d.todos.push(TodoItem {
                         id: format!("t-{t}-{i}"),
                         title: format!("并发测试 {t}-{i}"),
+                        content: None,
                         done: false,
                         pinned: false,
                         created_at: "2026-12-03T11:00:00Z".to_string(),
@@ -440,6 +441,10 @@ mod tests {
                         reminder_at: None,
                         reminder_fired: false,
                         calendar_only: false,
+                        recurrence: None,
+                        completed_dates: Vec::new(),
+                        excluded_dates: Vec::new(),
+                        category_id: None,
                     });
                     m.save_data(d).unwrap();
                 }
@@ -516,5 +521,41 @@ mod tests {
         assert_eq!(restored.notes[0].title, "另一台电脑的便签");
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn test_categories_backward_compatibility() {
+        // Legacy JSON without `categories` or `categoryId` gets default categories
+        let legacy_json = r#"{
+          "version": 2,
+          "updatedAt": "2026-12-01T10:00:00Z",
+          "todos": [{
+            "id": "legacy-1",
+            "title": "旧版任务",
+            "done": false,
+            "pinned": false,
+            "createdAt": "2026-12-01T10:00:00Z",
+            "updatedAt": "2026-12-01T10:00:00Z"
+          }],
+          "notes": [],
+          "settings": { "opacity": 0.42, "fontSize": "md", "blurEnabled": false, "autostart": false }
+        }"#;
+        let parsed_legacy: BbnoteData = serde_json::from_str(legacy_json).unwrap();
+        assert_eq!(parsed_legacy.categories.len(), 2);
+        assert_eq!(parsed_legacy.categories[0].name, "工作");
+        assert_eq!(parsed_legacy.categories[1].name, "生活");
+        assert_eq!(parsed_legacy.todos[0].category_id, None);
+
+        // Explicit empty `categories: []` is preserved (user deleted all custom categories)
+        let empty_cat_json = r#"{
+          "version": 2,
+          "updatedAt": "2026-12-01T10:00:00Z",
+          "todos": [],
+          "notes": [],
+          "categories": [],
+          "settings": { "opacity": 0.42, "fontSize": "md", "blurEnabled": false, "autostart": false }
+        }"#;
+        let parsed_empty: BbnoteData = serde_json::from_str(empty_cat_json).unwrap();
+        assert!(parsed_empty.categories.is_empty());
     }
 }

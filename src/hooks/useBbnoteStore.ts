@@ -11,6 +11,7 @@ import {
   setAutostart,
   setWindowAlwaysOnTop,
   setWindowLocked,
+  setWindowVisible,
   subscribeConfigUpdated,
   subscribeDataUpdated,
   subscribeOpenSettings,
@@ -18,6 +19,7 @@ import {
   toggleCalendarExpanded,
 } from "../api/bridge";
 import type { BbnoteData, BootstrapPayload, FontSizeOption, WindowLocalState } from "../types/bbnote";
+import { toDateKey } from "../utils/date";
 
 const FONT_SCALE_MAP: Record<FontSizeOption, string> = {
   sm: "12.5px",
@@ -36,7 +38,7 @@ function applyThemeTokens(opacity: number, fontSize: FontSizeOption) {
 function createMockBootstrap(): BootstrapPayload {
   const now = new Date();
   const iso = now.toISOString();
-  const today = iso.slice(0, 10);
+  const today = toDateKey(now);
   return {
     data: {
       version: 1,
@@ -66,6 +68,10 @@ function createMockBootstrap(): BootstrapPayload {
           createdAt: "2026-12-02 22:00:00",
           updatedAt: "2026-12-02 22:00:00",
         },
+      ],
+      categories: [
+        { id: "cat-work", name: "工作", color: "#38BDF8" },
+        { id: "cat-life", name: "生活", color: "#4ADE80" },
       ],
       settings: {
         opacity: 0.66,
@@ -283,6 +289,27 @@ export function useBbnoteStore(onOpenSettingsRequested?: () => void) {
     setWindowState(ws);
   }, []);
 
+  const toggleWindowVisible = useCallback(
+    async (label: "todo-calendar" | "notes", visible: boolean) => {
+      if (!isTauriEnv()) {
+        setWindowState((prev) =>
+          prev
+            ? {
+                ...prev,
+                todoCalendarVisible:
+                  label === "todo-calendar" ? visible : prev.todoCalendarVisible,
+                notesVisible: label === "notes" ? visible : prev.notesVisible,
+              }
+            : prev
+        );
+        return;
+      }
+      const ws = await setWindowVisible(label, visible);
+      setWindowState(ws);
+    },
+    []
+  );
+
   const setCalendarExpanded = useCallback(async (expanded: boolean) => {
     if (!isTauriEnv()) {
       setWindowState((prev) => (prev ? { ...prev, calendarExpanded: expanded } : prev));
@@ -335,6 +362,7 @@ export function useBbnoteStore(onOpenSettingsRequested?: () => void) {
     flushPendingSave,
     toggleLock,
     toggleAlwaysOnTop,
+    toggleWindowVisible,
     setCalendarExpanded,
     updateDataDir,
     updateAutostart,
