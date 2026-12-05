@@ -78,15 +78,19 @@ function createMockBootstrap(): BootstrapPayload {
         fontSize: "md",
         blurEnabled: true,
         autostart: false,
+        weatherMode: "auto",
       },
     },
     windowState: {
       todoCalendarVisible: true,
       notesVisible: true,
+      weatherClockVisible: true,
       todoCalendarLocked: false,
       notesLocked: false,
+      weatherClockLocked: false,
       todoCalendarAlwaysOnTop: false,
       notesAlwaysOnTop: false,
+      weatherClockAlwaysOnTop: false,
       calendarExpanded: true,
     },
     dataDir: "Local Preview",
@@ -262,6 +266,7 @@ export function useBbnoteStore(onOpenSettingsRequested?: () => void) {
               ...prev,
               todoCalendarLocked: label === "todo-calendar" ? locked : prev.todoCalendarLocked,
               notesLocked: label === "notes" ? locked : prev.notesLocked,
+              weatherClockLocked: label === "weather-clock" ? locked : prev.weatherClockLocked,
             }
           : prev
       );
@@ -280,6 +285,8 @@ export function useBbnoteStore(onOpenSettingsRequested?: () => void) {
               todoCalendarAlwaysOnTop:
                 label === "todo-calendar" ? alwaysOnTop : prev.todoCalendarAlwaysOnTop,
               notesAlwaysOnTop: label === "notes" ? alwaysOnTop : prev.notesAlwaysOnTop,
+              weatherClockAlwaysOnTop:
+                label === "weather-clock" ? alwaysOnTop : prev.weatherClockAlwaysOnTop,
             }
           : prev
       );
@@ -290,7 +297,7 @@ export function useBbnoteStore(onOpenSettingsRequested?: () => void) {
   }, []);
 
   const toggleWindowVisible = useCallback(
-    async (label: "todo-calendar" | "notes", visible: boolean) => {
+    async (label: "todo-calendar" | "notes" | "weather-clock", visible: boolean) => {
       if (!isTauriEnv()) {
         setWindowState((prev) =>
           prev
@@ -299,6 +306,8 @@ export function useBbnoteStore(onOpenSettingsRequested?: () => void) {
                 todoCalendarVisible:
                   label === "todo-calendar" ? visible : prev.todoCalendarVisible,
                 notesVisible: label === "notes" ? visible : prev.notesVisible,
+                weatherClockVisible:
+                  label === "weather-clock" ? visible : prev.weatherClockVisible,
               }
             : prev
         );

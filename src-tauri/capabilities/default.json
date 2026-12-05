@@ -2,7 +2,7 @@
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
   "description": "Default capabilities for BBnote desktop widgets",
-  "windows": ["todo-calendar", "notes"],
+  "windows": ["todo-calendar", "notes", "weather-clock"],
   "permissions": [
     "core:default",
     "core:window:allow-start-dragging",

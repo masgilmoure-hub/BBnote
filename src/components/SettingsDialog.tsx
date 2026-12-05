@@ -15,9 +15,11 @@ interface SettingsDialogProps {
   isCustomDataDir: boolean;
   autostartEnabled: boolean;
   notesVisible: boolean;
+  weatherVisible: boolean;
   onUpdateSettings: (patch: Partial<AppSettings>, debounceMs?: number) => void;
   onUpdateAutostart: (enabled: boolean) => Promise<void>;
   onToggleNotesVisible: (visible: boolean) => Promise<void>;
+  onToggleWeatherVisible: (visible: boolean) => Promise<void>;
   onChangeDataDir: (dir: string | null) => Promise<void>;
   onExportBackup: (path: string) => Promise<void>;
   onImportBackup: (path: string) => Promise<void>;
@@ -32,9 +34,11 @@ export function SettingsDialog({
   isCustomDataDir,
   autostartEnabled,
   notesVisible,
+  weatherVisible,
   onUpdateSettings,
   onUpdateAutostart,
   onToggleNotesVisible,
+  onToggleWeatherVisible,
   onChangeDataDir,
   onExportBackup,
   onImportBackup,
@@ -165,6 +169,15 @@ export function SettingsDialog({
     }
   };
 
+  const handleWeatherVisible = async (checked: boolean) => {
+    try {
+      await onToggleWeatherVisible(checked);
+      setStatusMsg(checked ? "已打开时钟与天气窗口" : "已关闭时钟与天气窗口");
+    } catch (err) {
+      setStatusMsg(`切换失败：${String(err)}`);
+    }
+  };
+
   const fontOptions: Array<{ value: FontSizeOption; label: string }> = [
     { value: "sm", label: "紧凑" },
     { value: "md", label: "标准" },
@@ -243,6 +256,14 @@ export function SettingsDialog({
               type="checkbox"
               checked={notesVisible}
               onChange={(e) => handleNotesVisible(e.target.checked)}
+            />
+          </label>
+          <label className="toggle-row">
+            <span>显示时钟与天气窗口</span>
+            <input
+              type="checkbox"
+              checked={weatherVisible}
+              onChange={(e) => handleWeatherVisible(e.target.checked)}
             />
           </label>
           <label className="toggle-row">

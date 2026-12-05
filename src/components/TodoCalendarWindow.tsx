@@ -7,6 +7,7 @@ import {
   ChevronDown,
   ChevronLeft,
   ChevronRight,
+  CloudSun,
   ExternalLink,
   Lock,
   Menu,
@@ -174,6 +175,7 @@ export function TodoCalendarWindow() {
   const alwaysOnTop = windowState?.todoCalendarAlwaysOnTop ?? false;
   const calendarExpanded = windowState?.calendarExpanded ?? true;
   const notesVisible = windowState?.notesVisible ?? true;
+  const weatherVisible = windowState?.weatherClockVisible ?? true;
 
   // Dynamically measure calendar grid height so month/week bars never spill into the row below
   useEffect(() => {
@@ -1202,6 +1204,16 @@ export function TodoCalendarWindow() {
                   </button>
                   <button
                     type="button"
+                    className={`icon-btn ${weatherVisible ? "is-active" : ""}`}
+                    title={weatherVisible ? "关闭时钟与天气窗口" : "打开时钟与天气窗口"}
+                    aria-label={weatherVisible ? "关闭时钟与天气窗口" : "打开时钟与天气窗口"}
+                    aria-pressed={weatherVisible}
+                    onClick={() => toggleWindowVisible("weather-clock", !weatherVisible)}
+                  >
+                    <CloudSun size={14} />
+                  </button>
+                  <button
+                    type="button"
                     className={`icon-btn ${alwaysOnTop ? "is-active" : ""}`}
                     title={alwaysOnTop ? "取消置顶（回到桌面底层）" : "临时置顶窗口"}
                     aria-label="切换窗口置顶"
@@ -1373,13 +1385,24 @@ export function TodoCalendarWindow() {
                             className="todo-detail-textarea scroller"
                             rows={3}
                             value={item.content ?? ""}
-                            placeholder="填写详细内容、备注或网址链接…"
+                            placeholder="填写详细内容、备注或网址链接（Enter 确定，Shift+Enter 换行）…"
                             autoFocus={!item.content}
                             onChange={(e) =>
                               handleUpdateTodoInline(item.id, { content: e.target.value })
                             }
                             onBlur={flushPendingSave}
                             onKeyDown={(e) => {
+                              if (
+                                e.key === "Enter" &&
+                                !e.shiftKey &&
+                                !e.nativeEvent.isComposing
+                              ) {
+                                e.preventDefault();
+                                e.stopPropagation();
+                                flushPendingSave();
+                                setExpandedTodoId(null);
+                                return;
+                              }
                               if (e.key === "Escape") {
                                 e.stopPropagation();
                                 flushPendingSave();
@@ -1443,14 +1466,15 @@ export function TodoCalendarWindow() {
                               </button>
                               <button
                                 type="button"
-                                className="todo-mini-link"
+                                className="todo-confirm-btn"
+                                title="保存并收起（Enter）"
                                 onClick={(e) => {
                                   e.stopPropagation();
                                   flushPendingSave();
                                   setExpandedTodoId(null);
                                 }}
                               >
-                                收起
+                                确定
                               </button>
                             </div>
                           </div>
@@ -1725,6 +1749,16 @@ export function TodoCalendarWindow() {
                   onClick={() => toggleWindowVisible("notes", !notesVisible)}
                 >
                   <StickyNote size={14} />
+                </button>
+                <button
+                  type="button"
+                  className={`icon-btn ${weatherVisible ? "is-active" : ""}`}
+                  title={weatherVisible ? "关闭时钟与天气窗口" : "打开时钟与天气窗口"}
+                  aria-label={weatherVisible ? "关闭时钟与天气窗口" : "打开时钟与天气窗口"}
+                  aria-pressed={weatherVisible}
+                  onClick={() => toggleWindowVisible("weather-clock", !weatherVisible)}
+                >
+                  <CloudSun size={14} />
                 </button>
                 <button
                   type="button"
@@ -2136,6 +2170,7 @@ export function TodoCalendarWindow() {
         isCustomDataDir={isCustomDataDir}
         autostartEnabled={autostartEnabled}
         notesVisible={notesVisible}
+        weatherVisible={weatherVisible}
         onUpdateSettings={(patch, debounceMs) =>
           updateData(
             (prev) => ({
@@ -2147,6 +2182,7 @@ export function TodoCalendarWindow() {
         }
         onUpdateAutostart={updateAutostart}
         onToggleNotesVisible={(visible) => toggleWindowVisible("notes", visible)}
+        onToggleWeatherVisible={(visible) => toggleWindowVisible("weather-clock", visible)}
         onChangeDataDir={updateDataDir}
         onExportBackup={exportBackup}
         onImportBackup={importBackup}

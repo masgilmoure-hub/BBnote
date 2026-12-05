@@ -16,10 +16,12 @@ use tauri_plugin_notification::NotificationExt;
 
 pub const WIN_TODO: &str = "todo-calendar";
 pub const WIN_NOTES: &str = "notes";
+pub const WIN_WEATHER: &str = "weather-clock";
 
 struct TrayHandles {
     show_todo: CheckMenuItem<tauri::Wry>,
     show_notes: CheckMenuItem<tauri::Wry>,
+    show_weather: CheckMenuItem<tauri::Wry>,
     lock_all: CheckMenuItem<tauri::Wry>,
 }
 
@@ -35,7 +37,9 @@ impl AppState {
             if let Some(handles) = guard.as_ref() {
                 let _ = handles.show_todo.set_checked(ws.todo_calendar_visible);
                 let _ = handles.show_notes.set_checked(ws.notes_visible);
-                let all_locked = ws.todo_calendar_locked && ws.notes_locked;
+                let _ = handles.show_weather.set_checked(ws.weather_clock_visible);
+                let all_locked =
+                    ws.todo_calendar_locked && ws.notes_locked && ws.weather_clock_locked;
                 let _ = handles.lock_all.set_checked(all_locked);
             }
         }
@@ -56,7 +60,9 @@ fn logical_work_area(window: &WebviewWindow) -> (i32, i32, i32, i32) {
     (0, 0, 1440, 860)
 }
 
-fn compute_default_geometries(window: &WebviewWindow) -> (WindowGeometry, WindowGeometry, WindowGeometry) {
+fn compute_default_geometries(
+    window: &WebviewWindow,
+) -> (WindowGeometry, WindowGeometry, WindowGeometry, WindowGeometry) {
     let (wx, wy, ww, wh) = logical_work_area(window);
     let margin = 20;
 
@@ -67,6 +73,15 @@ fn compute_default_geometries(window: &WebviewWindow) -> (WindowGeometry, Window
         y: wy + margin,
         width: notes_w,
         height: notes_h,
+    };
+
+    let weather_w = 324u32.min((ww - margin * 2).max(256) as u32);
+    let weather_h = 156u32;
+    let weather_geom = WindowGeometry {
+        x: (notes_geom.x - weather_w as i32 - 12).max(wx + margin),
+        y: wy + margin,
+        width: weather_w,
+        height: weather_h,
     };
 
     let todo_h = 460u32.min((wh - notes_h as i32 - margin * 3).max(320) as u32);
@@ -87,13 +102,13 @@ fn compute_default_geometries(window: &WebviewWindow) -> (WindowGeometry, Window
         height: todo_h,
     };
 
-    (todo_expanded, todo_collapsed, notes_geom)
+    (todo_expanded, todo_collapsed, notes_geom, weather_geom)
 }
 
 fn clamp_geometry_to_work_area(geom: &WindowGeometry, work: (i32, i32, i32, i32)) -> WindowGeometry {
     let (wx, wy, ww, wh) = work;
-    let w = geom.width.min((ww - 16).max(260) as u32).max(260);
-    let h = geom.height.min((wh - 16).max(260) as u32).max(260);
+    let w = geom.width.min((ww - 16).max(250) as u32).max(250);
+    let h = geom.height.min((wh - 16).max(120) as u32).max(120);
     let max_x = wx + ww - w as i32 - 4;
     let max_y = wy + wh - h as i32 - 4;
     let x = geom.x.clamp(wx + 4, max_x.max(wx + 4));
@@ -108,8 +123,8 @@ fn read_logical_geometry(window: &WebviewWindow) -> Option<WindowGeometry> {
     Some(WindowGeometry {
         x: (pos.x as f64 / sf).round() as i32,
         y: (pos.y as f64 / sf).round() as i32,
-        width: (size.width as f64 / sf).round().max(260.0) as u32,
-        height: (size.height as f64 / sf).round().max(260.0) as u32,
+        width: (size.width as f64 / sf).round().max(250.0) as u32,
+        height: (size.height as f64 / sf).round().max(120.0) as u32,
     })
 }
 
@@ -119,7 +134,7 @@ fn apply_geometry(window: &WebviewWindow, geom: &WindowGeometry) {
 }
 
 fn apply_blur_all(app: &AppHandle, enabled: bool, opacity: f64) {
-    for label in [WIN_TODO, WIN_NOTES] {
+    for label in [WIN_TODO, WIN_NOTES, WIN_WEATHER] {
         if let Some(win) = app.get_webview_window(label) {
             desktop::apply_window_blur(&win, enabled, opacity);
         }
@@ -163,6 +178,8 @@ fn set_window_locked(
             ws.todo_calendar_locked = locked;
         } else if label == WIN_NOTES {
             ws.notes_locked = locked;
+        } else if label == WIN_WEATHER {
+            ws.weather_clock_locked = locked;
         }
     })?;
     if let Some(win) = app.get_webview_window(&label) {
@@ -185,6 +202,8 @@ fn set_window_always_on_top(
             ws.todo_calendar_always_on_top = always_on_top;
         } else if label == WIN_NOTES {
             ws.notes_always_on_top = always_on_top;
+        } else if label == WIN_WEATHER {
+            ws.weather_clock_always_on_top = always_on_top;
         }
     })?;
     if let Some(win) = app.get_webview_window(&label) {
@@ -222,7 +241,7 @@ fn toggle_calendar_expanded(
     let work = logical_work_area(&win);
     let (wx, _wy, ww, _wh) = work;
     let cur_geom = read_logical_geometry(&win);
-    let (def_exp, def_col, _) = compute_default_geometries(&win);
+    let (def_exp, def_col, _, _) = compute_default_geometries(&win);
 
     // Save current bounds before switching
     let target_geom = if let Some(cur) = &cur_geom {
@@ -364,7 +383,7 @@ fn apply_default_positions(app: &AppHandle, state: &AppState) -> Result<WindowLo
     let Some(todo_win) = app.get_webview_window(WIN_TODO) else {
         return Err("找不到待办窗口".to_string());
     };
-    let (def_exp, def_col, def_notes) = compute_default_geometries(&todo_win);
+    let (def_exp, def_col, def_notes, def_weather) = compute_default_geometries(&todo_win);
     let current = state.storage.get_window_state();
 
     state.suppress_geom.store(true, Ordering::SeqCst);
@@ -373,23 +392,32 @@ fn apply_default_positions(app: &AppHandle, state: &AppState) -> Result<WindowLo
     if let Some(notes_win) = app.get_webview_window(WIN_NOTES) {
         apply_geometry(&notes_win, &def_notes);
     }
+    if let Some(weather_win) = app.get_webview_window(WIN_WEATHER) {
+        apply_geometry(&weather_win, &def_weather);
+    }
     state.suppress_geom.store(false, Ordering::SeqCst);
 
     let updated = state.storage.update_window_state(|ws| {
         ws.todo_expanded_bounds = Some(def_exp);
         ws.todo_collapsed_bounds = Some(def_col);
         ws.notes_bounds = Some(def_notes);
+        ws.weather_clock_bounds = Some(def_weather);
     })?;
     let _ = app.emit("bbnote://window-state-updated", updated.clone());
     Ok(updated)
 }
 
-fn resolve_reveal_targets(ws: &WindowLocalState) -> (bool, bool, bool) {
-    if ws.todo_calendar_visible || ws.notes_visible {
-        (ws.todo_calendar_visible, ws.notes_visible, false)
+fn resolve_reveal_targets(ws: &WindowLocalState) -> (bool, bool, bool, bool) {
+    if ws.todo_calendar_visible || ws.notes_visible || ws.weather_clock_visible {
+        (
+            ws.todo_calendar_visible,
+            ws.notes_visible,
+            ws.weather_clock_visible,
+            false,
+        )
     } else {
         // Fallback: if all windows were hidden, bring back the main Todo/Calendar window
-        (true, false, true)
+        (true, false, false, true)
     }
 }
 
@@ -399,7 +427,7 @@ fn apply_window_visibility(
     label: &str,
     visible: bool,
 ) -> Result<WindowLocalState, String> {
-    if label != WIN_TODO && label != WIN_NOTES {
+    if label != WIN_TODO && label != WIN_NOTES && label != WIN_WEATHER {
         return Err(format!("未知窗口标识: {label}"));
     }
 
@@ -408,21 +436,25 @@ fn apply_window_visibility(
             ws.todo_calendar_visible = visible;
         } else if label == WIN_NOTES {
             ws.notes_visible = visible;
+        } else if label == WIN_WEATHER {
+            ws.weather_clock_visible = visible;
         }
     })?;
 
     if let Some(win) = app.get_webview_window(label) {
         if visible {
             let work = logical_work_area(&win);
-            let (def_exp, def_col, def_notes) = compute_default_geometries(&win);
+            let (def_exp, def_col, def_notes, def_weather) = compute_default_geometries(&win);
             let stored = if label == WIN_TODO {
                 if updated.calendar_expanded {
                     updated.todo_expanded_bounds.as_ref()
                 } else {
                     updated.todo_collapsed_bounds.as_ref()
                 }
-            } else {
+            } else if label == WIN_NOTES {
                 updated.notes_bounds.as_ref()
+            } else {
+                updated.weather_clock_bounds.as_ref()
             };
             let desired = match stored {
                 Some(g) => clamp_geometry_to_work_area(g, work),
@@ -433,8 +465,10 @@ fn apply_window_visibility(
                         } else {
                             def_col
                         }
-                    } else {
+                    } else if label == WIN_NOTES {
                         def_notes
+                    } else {
+                        def_weather
                     }
                 }
             };
@@ -448,8 +482,10 @@ fn apply_window_visibility(
             let _ = win.show();
             let aot = if label == WIN_TODO {
                 updated.todo_calendar_always_on_top
-            } else {
+            } else if label == WIN_NOTES {
                 updated.notes_always_on_top
+            } else {
+                updated.weather_clock_always_on_top
             };
             desktop::configure_desktop_window(&win, aot);
             desktop::reveal_desktop_window(&win, aot);
@@ -468,7 +504,8 @@ fn reveal_existing_windows(app: &AppHandle) {
         return;
     };
     let ws = state.storage.get_window_state();
-    let (reveal_todo, reveal_notes, fallback_open_todo) = resolve_reveal_targets(&ws);
+    let (reveal_todo, reveal_notes, reveal_weather, fallback_open_todo) =
+        resolve_reveal_targets(&ws);
     if fallback_open_todo {
         let _ = apply_window_visibility(app, &state, WIN_TODO, true);
         return;
@@ -490,6 +527,14 @@ fn reveal_existing_windows(app: &AppHandle) {
             desktop::reveal_desktop_window(&w, ws.notes_always_on_top);
         }
     }
+    if reveal_weather {
+        if let Some(w) = app.get_webview_window(WIN_WEATHER) {
+            let _ = w.unminimize();
+            let _ = w.show();
+            desktop::configure_desktop_window(&w, ws.weather_clock_always_on_top);
+            desktop::reveal_desktop_window(&w, ws.weather_clock_always_on_top);
+        }
+    }
 }
 
 fn toggle_window_visibility(app: &AppHandle, label: &str) {
@@ -499,6 +544,8 @@ fn toggle_window_visibility(app: &AppHandle, label: &str) {
         ws.todo_calendar_visible
     } else if label == WIN_NOTES {
         ws.notes_visible
+    } else if label == WIN_WEATHER {
+        ws.weather_clock_visible
     } else {
         return;
     };
@@ -508,12 +555,14 @@ fn toggle_window_visibility(app: &AppHandle, label: &str) {
 fn toggle_lock_all(app: &AppHandle) {
     let state = app.state::<AppState>();
     let current = state.storage.get_window_state();
-    let target_locked = !(current.todo_calendar_locked && current.notes_locked);
+    let target_locked =
+        !(current.todo_calendar_locked && current.notes_locked && current.weather_clock_locked);
     if let Ok(ws) = state.storage.update_window_state(|ws| {
         ws.todo_calendar_locked = target_locked;
         ws.notes_locked = target_locked;
+        ws.weather_clock_locked = target_locked;
     }) {
-        for label in [WIN_TODO, WIN_NOTES] {
+        for label in [WIN_TODO, WIN_NOTES, WIN_WEATHER] {
             if let Some(win) = app.get_webview_window(label) {
                 let _ = win.set_resizable(!target_locked);
             }
@@ -757,12 +806,20 @@ fn setup_tray(app: &AppHandle, ws: &WindowLocalState) -> tauri::Result<TrayHandl
         ws.notes_visible,
         None::<&str>,
     )?;
+    let show_weather = CheckMenuItem::with_id(
+        app,
+        "toggle_weather",
+        "显示 时钟与天气",
+        true,
+        ws.weather_clock_visible,
+        None::<&str>,
+    )?;
     let lock_all = CheckMenuItem::with_id(
         app,
         "toggle_lock_all",
         "锁定全部窗口",
         true,
-        ws.todo_calendar_locked && ws.notes_locked,
+        ws.todo_calendar_locked && ws.notes_locked && ws.weather_clock_locked,
         None::<&str>,
     )?;
     let reset_pos = MenuItem::with_id(app, "reset_pos", "恢复默认位置", true, None::<&str>)?;
@@ -777,6 +834,7 @@ fn setup_tray(app: &AppHandle, ws: &WindowLocalState) -> tauri::Result<TrayHandl
         &[
             &show_todo,
             &show_notes,
+            &show_weather,
             &sep1,
             &lock_all,
             &reset_pos,
@@ -793,6 +851,7 @@ fn setup_tray(app: &AppHandle, ws: &WindowLocalState) -> tauri::Result<TrayHandl
         .on_menu_event(|app, event| match event.id.as_ref() {
             "toggle_todo" => toggle_window_visibility(app, WIN_TODO),
             "toggle_notes" => toggle_window_visibility(app, WIN_NOTES),
+            "toggle_weather" => toggle_window_visibility(app, WIN_WEATHER),
             "toggle_lock_all" => toggle_lock_all(app),
             "reset_pos" => {
                 let st = app.state::<AppState>();
@@ -845,6 +904,7 @@ fn setup_tray(app: &AppHandle, ws: &WindowLocalState) -> tauri::Result<TrayHandl
     Ok(TrayHandles {
         show_todo,
         show_notes,
+        show_weather,
         lock_all,
     })
 }
@@ -855,7 +915,7 @@ fn initialize_windows(app: &AppHandle, state: &AppState) {
 
     if let Some(todo_win) = app.get_webview_window(WIN_TODO) {
         let work = logical_work_area(&todo_win);
-        let (def_exp, def_col, def_notes) = compute_default_geometries(&todo_win);
+        let (def_exp, def_col, def_notes, def_weather) = compute_default_geometries(&todo_win);
 
         let todo_geom = if ws.calendar_expanded {
             ws.todo_expanded_bounds
@@ -897,6 +957,26 @@ fn initialize_windows(app: &AppHandle, state: &AppState) {
             if ws.notes_visible {
                 let _ = notes_win.show();
                 desktop::configure_desktop_window(&notes_win, ws.notes_always_on_top);
+            }
+        }
+
+        if let Some(weather_win) = app.get_webview_window(WIN_WEATHER) {
+            let weather_geom = ws
+                .weather_clock_bounds
+                .as_ref()
+                .map(|g| clamp_geometry_to_work_area(g, work))
+                .unwrap_or(def_weather);
+            apply_geometry(&weather_win, &weather_geom);
+            let _ = weather_win.set_resizable(!ws.weather_clock_locked);
+            desktop::apply_window_blur(
+                &weather_win,
+                data.settings.blur_enabled,
+                data.settings.opacity,
+            );
+            desktop::configure_desktop_window(&weather_win, ws.weather_clock_always_on_top);
+            if ws.weather_clock_visible {
+                let _ = weather_win.show();
+                desktop::configure_desktop_window(&weather_win, ws.weather_clock_always_on_top);
             }
         }
         state.suppress_geom.store(false, Ordering::SeqCst);
@@ -954,6 +1034,8 @@ pub fn run() {
                             ws.todo_calendar_visible = false;
                         } else if label == WIN_NOTES {
                             ws.notes_visible = false;
+                        } else if label == WIN_WEATHER {
+                            ws.weather_clock_visible = false;
                         }
                     }) {
                         state.sync_tray_checks(&ws);
@@ -980,6 +1062,8 @@ pub fn run() {
                                     }
                                 } else if label == WIN_NOTES {
                                     ws.notes_bounds = Some(geom);
+                                } else if label == WIN_WEATHER {
+                                    ws.weather_clock_bounds = Some(geom);
                                 }
                             });
                         }
@@ -1078,33 +1162,46 @@ mod tests {
 
     #[test]
     fn test_resolve_reveal_targets_respects_visibility_and_falls_back() {
-        let both_open = WindowLocalState {
+        let all_open = WindowLocalState {
             todo_calendar_visible: true,
             notes_visible: true,
+            weather_clock_visible: true,
             ..Default::default()
         };
-        assert_eq!(resolve_reveal_targets(&both_open), (true, true, false));
+        assert_eq!(resolve_reveal_targets(&all_open), (true, true, true, false));
 
-        let notes_closed = WindowLocalState {
+        let notes_and_weather_closed = WindowLocalState {
             todo_calendar_visible: true,
             notes_visible: false,
+            weather_clock_visible: false,
             ..Default::default()
         };
-        assert_eq!(resolve_reveal_targets(&notes_closed), (true, false, false));
+        assert_eq!(
+            resolve_reveal_targets(&notes_and_weather_closed),
+            (true, false, false, false)
+        );
 
-        let only_notes_open = WindowLocalState {
+        let only_weather_open = WindowLocalState {
             todo_calendar_visible: false,
-            notes_visible: true,
+            notes_visible: false,
+            weather_clock_visible: true,
             ..Default::default()
         };
-        assert_eq!(resolve_reveal_targets(&only_notes_open), (false, true, false));
+        assert_eq!(
+            resolve_reveal_targets(&only_weather_open),
+            (false, false, true, false)
+        );
 
         let all_hidden = WindowLocalState {
             todo_calendar_visible: false,
             notes_visible: false,
+            weather_clock_visible: false,
             ..Default::default()
         };
-        assert_eq!(resolve_reveal_targets(&all_hidden), (true, false, true));
+        assert_eq!(
+            resolve_reveal_targets(&all_hidden),
+            (true, false, false, true)
+        );
     }
 
     #[test]

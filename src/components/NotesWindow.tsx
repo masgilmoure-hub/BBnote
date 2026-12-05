@@ -376,17 +376,24 @@ export function NotesWindow() {
           <AutoGrowTitle
             className="note-title-input"
             value={activeNote.title}
-            placeholder="输入标题…"
+            placeholder="输入标题（Enter 保存返回）…"
             autoFocus={!activeNote.title}
             onChangeValue={(title) => handleUpdateNote(activeNote.id, { title }, 180)}
+            onEnter={handleCloseEditor}
             onBlur={flushPendingSave}
           />
 
           <textarea
             className="note-content-area scroller"
             value={activeNote.content}
-            placeholder="开始记录纯文本内容（网址会自动识别为可点击链接）…"
+            placeholder="开始记录纯文本内容（网址自动识别，Ctrl+Enter 保存返回）…"
             onChange={(e) => handleUpdateNote(activeNote.id, { content: e.target.value }, 180)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && !e.nativeEvent.isComposing) {
+                e.preventDefault();
+                handleCloseEditor();
+              }
+            }}
             onBlur={flushPendingSave}
           />
 
@@ -435,7 +442,7 @@ export function NotesWindow() {
               placeholder="+ 添加标签"
               onChange={(e) => setNewTagDraft(e.target.value)}
               onKeyDown={(e) => {
-                if (e.key === "Enter" || e.key === ",") {
+                if ((e.key === "Enter" || e.key === ",") && !e.nativeEvent.isComposing) {
                   e.preventDefault();
                   handleAddTag(activeNote);
                 }
@@ -548,6 +555,7 @@ export function NotesWindow() {
         isCustomDataDir={isCustomDataDir}
         autostartEnabled={autostartEnabled}
         notesVisible={windowState.notesVisible}
+        weatherVisible={windowState.weatherClockVisible}
         onUpdateSettings={(patch, debounceMs) =>
           updateData(
             (prev) => ({
@@ -565,6 +573,7 @@ export function NotesWindow() {
           }
           await toggleWindowVisible("notes", visible);
         }}
+        onToggleWeatherVisible={(visible) => toggleWindowVisible("weather-clock", visible)}
         onChangeDataDir={updateDataDir}
         onExportBackup={exportBackup}
         onImportBackup={importBackup}

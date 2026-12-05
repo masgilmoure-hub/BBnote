@@ -9,10 +9,11 @@ export function isTauriEnv(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 }
 
-export function getWindowRole(): "todo-calendar" | "notes" {
+export function getWindowRole(): "todo-calendar" | "notes" | "weather-clock" {
   const params = new URLSearchParams(window.location.search);
   const w = params.get("window");
   if (w === "notes") return "notes";
+  if (w === "weather-clock") return "weather-clock";
   return "todo-calendar";
 }
 

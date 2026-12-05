@@ -53,11 +53,22 @@ export interface NoteItem {
 
 export type FontSizeOption = "sm" | "md" | "lg";
 
+export type WeatherMode = "auto" | "manual";
+
+export interface WeatherLocation {
+  name: string;
+  admin?: string;
+  latitude: number;
+  longitude: number;
+}
+
 export interface AppSettings {
   opacity: number; // 0.0 - 0.95
   fontSize: FontSizeOption;
   blurEnabled: boolean;
   autostart: boolean;
+  weatherMode?: WeatherMode;
+  weatherLocation?: WeatherLocation;
 }
 
 export interface BbnoteData {
@@ -79,14 +90,18 @@ export interface WindowGeometry {
 export interface WindowLocalState {
   todoCalendarVisible: boolean;
   notesVisible: boolean;
+  weatherClockVisible: boolean;
   todoCalendarLocked: boolean;
   notesLocked: boolean;
+  weatherClockLocked: boolean;
   todoCalendarAlwaysOnTop: boolean;
   notesAlwaysOnTop: boolean;
+  weatherClockAlwaysOnTop: boolean;
   calendarExpanded: boolean;
   todoCollapsedBounds?: WindowGeometry;
   todoExpandedBounds?: WindowGeometry;
   notesBounds?: WindowGeometry;
+  weatherClockBounds?: WindowGeometry;
 }
 
 export interface BootstrapPayload {

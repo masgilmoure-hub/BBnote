@@ -233,7 +233,7 @@ export function CategoryDrawer({
                       onChange={(e) => setEditingName(e.target.value)}
                       onBlur={commitRename}
                       onKeyDown={(e) => {
-                        if (e.key === "Enter") {
+                        if (e.key === "Enter" && !e.nativeEvent.isComposing) {
                           e.preventDefault();
                           commitRename();
                         } else if (e.key === "Escape") {
@@ -336,6 +336,11 @@ export function CategoryDrawer({
                 placeholder="输入分类名，按 Enter…"
                 autoFocus
                 onChange={(e) => setNewName(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && e.nativeEvent.isComposing) {
+                    e.preventDefault();
+                  }
+                }}
                 onBlur={commitAdd}
               />
             </form>

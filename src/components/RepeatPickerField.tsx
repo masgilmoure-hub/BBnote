@@ -435,6 +435,13 @@ export function RepeatPickerField({
                   const n = Number.parseInt(e.target.value, 10);
                   setCustomInterval(Number.isFinite(n) ? Math.max(1, Math.min(99, n)) : 1);
                 }}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    applyCustom();
+                  }
+                }}
               />
               <select
                 aria-label="重复周期单位"

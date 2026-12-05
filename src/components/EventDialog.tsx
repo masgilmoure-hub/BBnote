@@ -277,8 +277,14 @@ export function EventDialog({
             className="field-input field-textarea scroller"
             rows={2}
             value={form.content}
-            placeholder="补充细节、会议链接或检查清单…"
+            placeholder="补充细节、会议链接或检查清单（Enter 保存，Shift+Enter 换行）…"
             onChange={(e) => setForm((f) => ({ ...f, content: e.target.value }))}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+                e.preventDefault();
+                commitSave();
+              }
+            }}
           />
         </div>
 
@@ -447,6 +453,12 @@ export function EventDialog({
               type="time"
               value={form.reminderTime}
               onChange={(e) => setForm((f) => ({ ...f, reminderTime: e.target.value }))}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  commitSave();
+                }
+              }}
             />
           </div>
         ) : (
@@ -496,6 +508,12 @@ export function EventDialog({
                       toDateKey(new Date());
                     return { ...f, reminderAt: `${datePart}T${timePart}` };
                   });
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    commitSave();
+                  }
                 }}
               />
             </div>

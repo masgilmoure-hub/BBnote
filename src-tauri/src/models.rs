@@ -93,6 +93,16 @@ pub struct NoteItem {
     pub updated_at: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WeatherLocation {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub admin: Option<String>,
+    pub latitude: f64,
+    pub longitude: f64,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppSettings {
@@ -104,6 +114,11 @@ pub struct AppSettings {
     pub blur_enabled: bool,
     #[serde(default)]
     pub autostart: bool,
+    /// "auto" (IP auto-detect) | "manual" (user-chosen city)
+    #[serde(default = "default_weather_mode")]
+    pub weather_mode: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub weather_location: Option<WeatherLocation>,
 }
 
 fn default_opacity() -> f64 {
@@ -112,6 +127,10 @@ fn default_opacity() -> f64 {
 
 fn default_font_size() -> String {
     "md".to_string()
+}
+
+fn default_weather_mode() -> String {
+    "auto".to_string()
 }
 
 fn default_true() -> bool {
@@ -125,6 +144,8 @@ impl Default for AppSettings {
             font_size: default_font_size(),
             blur_enabled: false,
             autostart: false,
+            weather_mode: default_weather_mode(),
+            weather_location: None,
         }
     }
 }
@@ -262,14 +283,20 @@ pub struct WindowLocalState {
     pub todo_calendar_visible: bool,
     #[serde(default = "default_true")]
     pub notes_visible: bool,
+    #[serde(default = "default_true")]
+    pub weather_clock_visible: bool,
     #[serde(default)]
     pub todo_calendar_locked: bool,
     #[serde(default)]
     pub notes_locked: bool,
     #[serde(default)]
+    pub weather_clock_locked: bool,
+    #[serde(default)]
     pub todo_calendar_always_on_top: bool,
     #[serde(default)]
     pub notes_always_on_top: bool,
+    #[serde(default)]
+    pub weather_clock_always_on_top: bool,
     #[serde(default = "default_true")]
     pub calendar_expanded: bool,
     #[serde(default)]
@@ -278,6 +305,8 @@ pub struct WindowLocalState {
     pub todo_expanded_bounds: Option<WindowGeometry>,
     #[serde(default)]
     pub notes_bounds: Option<WindowGeometry>,
+    #[serde(default)]
+    pub weather_clock_bounds: Option<WindowGeometry>,
 }
 
 impl Default for WindowLocalState {
@@ -285,14 +314,18 @@ impl Default for WindowLocalState {
         Self {
             todo_calendar_visible: true,
             notes_visible: true,
+            weather_clock_visible: true,
             todo_calendar_locked: false,
             notes_locked: false,
+            weather_clock_locked: false,
             todo_calendar_always_on_top: false,
             notes_always_on_top: false,
+            weather_clock_always_on_top: false,
             calendar_expanded: true,
             todo_collapsed_bounds: None,
             todo_expanded_bounds: None,
             notes_bounds: None,
+            weather_clock_bounds: None,
         }
     }
 }

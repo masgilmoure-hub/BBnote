@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "小冰贴",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "identifier": "com.bbnote.desktop",
   "build": {
     "beforeDevCommand": "npm run dev",
@@ -36,6 +36,22 @@
         "height": 460,
         "minWidth": 260,
         "minHeight": 280,
+        "decorations": false,
+        "transparent": true,
+        "shadow": false,
+        "skipTaskbar": true,
+        "resizable": true,
+        "dragDropEnabled": false,
+        "visible": false
+      },
+      {
+        "label": "weather-clock",
+        "title": "小冰贴 · 时钟与天气",
+        "url": "index.html?window=weather-clock",
+        "width": 324,
+        "height": 156,
+        "minWidth": 256,
+        "minHeight": 124,
         "decorations": false,
         "transparent": true,
         "shadow": false,

@@ -557,5 +557,19 @@ mod tests {
         }"#;
         let parsed_empty: BbnoteData = serde_json::from_str(empty_cat_json).unwrap();
         assert!(parsed_empty.categories.is_empty());
+        assert_eq!(parsed_empty.settings.weather_mode, "auto");
+        assert!(parsed_empty.settings.weather_location.is_none());
+
+        // Legacy WindowLocalState without weatherClock* fields defaults cleanly
+        let legacy_win_json = r#"{
+          "todoCalendarVisible": true,
+          "notesVisible": false
+        }"#;
+        let parsed_win: crate::models::WindowLocalState =
+            serde_json::from_str(legacy_win_json).unwrap();
+        assert!(parsed_win.weather_clock_visible);
+        assert!(!parsed_win.weather_clock_locked);
+        assert!(!parsed_win.weather_clock_always_on_top);
+        assert!(parsed_win.weather_clock_bounds.is_none());
     }
 }
