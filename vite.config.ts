@@ -22,6 +22,6 @@ export default defineConfig({
     },
   },
   build: {
-    target: "esnext",
+    target: ["es2021", "chrome105"],
   },
 });

@@ -9,11 +9,11 @@ export const RELEASES_PAGE_URL =
 export type AppUpdateHandle = Update;
 
 export async function getCurrentAppVersion(): Promise<string> {
-  if (!isTauriEnv()) return "0.3.1";
+  if (!isTauriEnv()) return "0.3.2";
   try {
     return await getVersion();
   } catch {
-    return "0.3.1";
+    return "0.3.2";
   }
 }
 

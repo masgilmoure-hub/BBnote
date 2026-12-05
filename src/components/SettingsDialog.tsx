@@ -69,7 +69,7 @@ export function SettingsDialog({
   const [busy, setBusy] = useState(false);
 
   // Auto-updater state
-  const [appVersion, setAppVersion] = useState<string>("0.3.1");
+  const [appVersion, setAppVersion] = useState<string>("0.3.2");
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [availableUpdate, setAvailableUpdate] = useState<AppUpdateHandle | null>(null);
   const [updateHint, setUpdateHint] = useState<string>("");

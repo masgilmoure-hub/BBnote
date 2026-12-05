@@ -105,6 +105,8 @@ export function useBbnoteStore(onOpenSettingsRequested?: () => void) {
   const [isCustomDataDir, setIsCustomDataDir] = useState<boolean>(false);
   const [autostartEnabled, setAutostartEnabled] = useState<boolean>(false);
   const [loading, setLoading] = useState<boolean>(true);
+  const [initError, setInitError] = useState<string | null>(null);
+  const [reloadToken, setReloadToken] = useState<number>(0);
   const dataRef = useRef<BbnoteData | null>(null);
   const settingsCbRef = useRef(onOpenSettingsRequested);
   const saveSeqRef = useRef(0);
@@ -126,8 +128,25 @@ export function useBbnoteStore(onOpenSettingsRequested?: () => void) {
     let active = true;
     const unlisteners: Array<() => void> = [];
 
+    async function fetchBootstrapWithRetry(): Promise<BootstrapPayload> {
+      const delays = [150, 300, 500, 800, 1200, 1800];
+      let lastErr: unknown;
+      for (let attempt = 0; attempt <= delays.length; attempt++) {
+        try {
+          return await fetchBootstrap();
+        } catch (err) {
+          lastErr = err;
+          if (!active || attempt === delays.length) break;
+          await new Promise((resolve) => window.setTimeout(resolve, delays[attempt]));
+        }
+      }
+      throw lastErr;
+    }
+
     async function init() {
       try {
+        setLoading(true);
+        setInitError(null);
         if (!isTauriEnv()) {
           const mock = createMockBootstrap();
           if (!active) return;
@@ -140,7 +159,7 @@ export function useBbnoteStore(onOpenSettingsRequested?: () => void) {
         }
 
         const [boot, auto] = await Promise.all([
-          fetchBootstrap(),
+          fetchBootstrapWithRetry(),
           getAutostartStatus().catch(() => false),
         ]);
         if (!active) return;
@@ -176,7 +195,10 @@ export function useBbnoteStore(onOpenSettingsRequested?: () => void) {
         );
       } catch (err) {
         console.error("BBnote init failed:", err);
-        if (active) setLoading(false);
+        if (active) {
+          setInitError(err instanceof Error ? err.message : String(err || "初始化失败"));
+          setLoading(false);
+        }
       }
     }
 
@@ -188,6 +210,10 @@ export function useBbnoteStore(onOpenSettingsRequested?: () => void) {
       }
       unlisteners.forEach((fn) => fn());
     };
+  }, [reloadToken]);
+
+  const retryInit = useCallback(() => {
+    setReloadToken((n) => n + 1);
   }, []);
 
   const flushPersist = useCallback(async (payload: BbnoteData, seq: number) => {
@@ -367,6 +393,8 @@ export function useBbnoteStore(onOpenSettingsRequested?: () => void) {
     isCustomDataDir,
     autostartEnabled,
     loading,
+    initError,
+    retryInit,
     updateData,
     flushPendingSave,
     toggleLock,

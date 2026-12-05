@@ -49,11 +49,15 @@ npm run tauri build -- --target x86_64-pc-windows-msvc
 
 ---
 
-## 当前版本：`v0.3.1`（自动更新与云端双架构发版版）
+## 当前版本：`v0.3.2`（首次冷启动竞态修复版）
 
 **更新日期**：2026-12-05
 
-### `v0.3.1` 新增与优化
+### `v0.3.2` 修复与加固
+- [x] **修复部分 x64 设备首次安装冷启动主窗口空白问题**：将 `app.manage(app_state)` 提前至 `initialize_windows` 之前并将窗口事件改为安全 `try_state`，消除 `get_bootstrap` / `Resized` 冷启动时序竞态；
+- [x] **前端启动容错与兼容加固**：`fetchBootstrap` 新增 6 次自动退避重试，三窗补齐报错重试卡片与全局 `AppErrorBoundary`，并将构建目标放宽至 `["es2021", "chrome105"]` 以兼容更广泛的 Windows WebView2 版本。
+
+### `v0.3.1`（2026-12-05）
 - [x] **应用内签名自动更新（`tauri-plugin-updater` + `tauri-plugin-process`）**：
   - 采用 Windows 原生 Schannel TLS 与系统代理支持，零外部依赖兼容 `ARM64` / `x64`；
   - 启动 8 秒后静默检查一次新版并在底部展示轻提示条，偏好设置内新增「版本与更新」面板（查看当前版本、手动检查更新、进度条下载安装并自动重启、一键直达 GitHub 发布页）。

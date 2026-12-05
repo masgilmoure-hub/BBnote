@@ -1,6 +1,6 @@
 [package]
 name = "bbnote"
-version = "0.3.1"
+version = "0.3.2"
 description = "小冰贴 (BBnote) - Windows 极轻半透明桌面便签、待办与日历插件"
 authors = ["BBnote"]
 edition = "2021"

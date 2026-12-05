@@ -97,6 +97,8 @@ export function TodoCalendarWindow() {
     isCustomDataDir,
     autostartEnabled,
     loading,
+    initError,
+    retryInit,
     updateData,
     flushPendingSave,
     toggleLock,
@@ -1112,7 +1114,22 @@ export function TodoCalendarWindow() {
   };
 
   if (loading || !data || !windowState) {
-    return <div className="widget-shell" />;
+    return (
+      <div className="widget-shell" style={{ alignItems: "center", justifyContent: "center", gap: 10 }}>
+        {initError ? (
+          <>
+            <div className="todo-empty" style={{ padding: "8px 16px" }}>
+              初始化失败：{initError}
+            </div>
+            <button type="button" className="todo-confirm-btn" onClick={retryInit}>
+              重新加载
+            </button>
+          </>
+        ) : (
+          <div className="todo-empty">正在加载小冰贴…</div>
+        )}
+      </div>
+    );
   }
 
   // Dynamically compute visible bar lanes from measured grid height so bars never spill across rows

@@ -78,6 +78,8 @@ export function WeatherClockWindow() {
     data,
     windowState,
     loading,
+    initError,
+    retryInit,
     updateData,
     toggleLock,
     toggleAlwaysOnTop,
@@ -303,8 +305,14 @@ export function WeatherClockWindow() {
 
   if (loading || !data) {
     return (
-      <div className="widget-shell weather-shell">
-        <div className="todo-empty">正在加载时钟与天气…</div>
+      <div className="widget-shell weather-shell" style={{ alignItems: "center", justifyContent: "center" }}>
+        {initError ? (
+          <button type="button" className="todo-confirm-btn" onClick={retryInit}>
+            重新加载
+          </button>
+        ) : (
+          <div className="todo-empty" style={{ padding: 10 }}>正在加载时钟与天气…</div>
+        )}
       </div>
     );
   }

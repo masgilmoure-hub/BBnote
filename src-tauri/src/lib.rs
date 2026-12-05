@@ -1015,8 +1015,11 @@ pub fn run() {
                 tray: Mutex::new(Some(tray_handles)),
                 suppress_geom: AtomicBool::new(false),
             };
-            initialize_windows(&handle, &app_state);
+            // Manage AppState BEFORE initializing/showing windows so early WebView2 IPC
+            // (`get_bootstrap`) and synchronous `WindowEvent::Resized` never hit unmanaged state.
             app.manage(app_state);
+            let managed_state = app.state::<AppState>();
+            initialize_windows(&handle, &managed_state);
 
             storage.start_watcher(handle.clone());
             spawn_reminder_loop(handle, storage);
@@ -1031,7 +1034,9 @@ pub fn run() {
                     api.prevent_close();
                     let _ = window.hide();
                     let app = window.app_handle();
-                    let state = app.state::<AppState>();
+                    let Some(state) = app.try_state::<AppState>() else {
+                        return;
+                    };
                     if let Ok(ws) = state.storage.update_window_state(|ws| {
                         if label == WIN_TODO {
                             ws.todo_calendar_visible = false;
@@ -1047,7 +1052,9 @@ pub fn run() {
                 }
                 WindowEvent::Moved(_) | WindowEvent::Resized(_) => {
                     let app = window.app_handle();
-                    let state = app.state::<AppState>();
+                    let Some(state) = app.try_state::<AppState>() else {
+                        return;
+                    };
                     if state.suppress_geom.load(Ordering::SeqCst) {
                         return;
                     }

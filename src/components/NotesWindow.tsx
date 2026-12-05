@@ -32,6 +32,8 @@ export function NotesWindow() {
     isCustomDataDir,
     autostartEnabled,
     loading,
+    initError,
+    retryInit,
     updateData,
     flushPendingSave,
     toggleLock,
@@ -260,7 +262,22 @@ export function NotesWindow() {
   };
 
   if (loading || !data || !windowState) {
-    return <div className="widget-shell" />;
+    return (
+      <div className="widget-shell" style={{ alignItems: "center", justifyContent: "center", gap: 10 }}>
+        {initError ? (
+          <>
+            <div className="todo-empty" style={{ padding: "8px 16px" }}>
+              便签初始化失败：{initError}
+            </div>
+            <button type="button" className="todo-confirm-btn" onClick={retryInit}>
+              重新加载
+            </button>
+          </>
+        ) : (
+          <div className="todo-empty">正在加载便签…</div>
+        )}
+      </div>
+    );
   }
 
   const hasFilter = Boolean(selectedTag || searchQuery.trim());
