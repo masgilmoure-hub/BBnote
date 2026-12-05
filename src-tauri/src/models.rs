@@ -85,6 +85,10 @@ pub struct NoteItem {
     pub id: String,
     pub title: String,
     pub content: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content_html: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
     #[serde(default)]
     pub tags: Vec<String>,
     #[serde(default)]
@@ -259,7 +263,9 @@ impl Default for BbnoteData {
             notes: vec![NoteItem {
                 id: "note-welcome-1".to_string(),
                 title: "小冰贴使用小贴士".to_string(),
-                content: "1. 右上角小锁可锁定窗口位置与大小，防止误触。\n2. 按 Win+D 显示桌面时，小冰贴会贴在桌面底层常驻不隐藏。\n3. 在设置里可以把数据目录改到 OneDrive / 坚果云文件夹，实现跨电脑无感同步。\n4. 便签里的网址会自动识别，例如 https://github.com 按 Ctrl+点击即可打开。".to_string(),
+                content: "1. 右上角小锁可锁定窗口位置与大小，防止误触。\n2. 按 Win+D 显示桌面时，小冰贴会贴在桌面底层常驻不隐藏。\n3. 在设置里可以把数据目录改到 OneDrive / 坚果云文件夹，实现跨电脑无感同步。\n4. 便签里的网址会自动识别，例如 https://github.com 按点击即可打开。".to_string(),
+                content_html: None,
+                color: Some("#38BDF8".to_string()),
                 tags: vec!["小贴士".to_string(), "入门".to_string()],
                 pinned: true,
                 created_at: display_time.clone(),
@@ -304,11 +310,15 @@ pub struct WindowLocalState {
     #[serde(default = "default_true")]
     pub calendar_expanded: bool,
     #[serde(default)]
+    pub notes_expanded: bool,
+    #[serde(default)]
     pub todo_collapsed_bounds: Option<WindowGeometry>,
     #[serde(default)]
     pub todo_expanded_bounds: Option<WindowGeometry>,
     #[serde(default)]
     pub notes_bounds: Option<WindowGeometry>,
+    #[serde(default)]
+    pub notes_expanded_bounds: Option<WindowGeometry>,
     #[serde(default)]
     pub weather_clock_bounds: Option<WindowGeometry>,
 }
@@ -326,9 +336,11 @@ impl Default for WindowLocalState {
             notes_always_on_top: false,
             weather_clock_always_on_top: false,
             calendar_expanded: true,
+            notes_expanded: false,
             todo_collapsed_bounds: None,
             todo_expanded_bounds: None,
             notes_bounds: None,
+            notes_expanded_bounds: None,
             weather_clock_bounds: None,
         }
     }

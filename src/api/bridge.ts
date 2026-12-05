@@ -47,6 +47,10 @@ export async function toggleCalendarExpanded(expanded: boolean): Promise<WindowL
   return invoke<WindowLocalState>("toggle_calendar_expanded", { expanded });
 }
 
+export async function toggleNotesExpanded(expanded: boolean): Promise<WindowLocalState> {
+  return invoke<WindowLocalState>("toggle_notes_expanded", { expanded });
+}
+
 export async function changeDataDir(newDir: string | null): Promise<BootstrapPayload> {
   return invoke<BootstrapPayload>("set_data_dir", { newDir });
 }

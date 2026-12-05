@@ -45,11 +45,21 @@ export interface NoteItem {
   id: string;
   title: string;
   content: string;
+  contentHtml?: string;
+  color?: string;
   tags: string[];
   pinned: boolean;
   createdAt: string;
   updatedAt: string;
 }
+
+export const NOTE_COLORS = [
+  { label: "冰蓝", value: "#38BDF8" },
+  { label: "琥珀", value: "#FBBF24" },
+  { label: "薄荷", value: "#4ADE80" },
+  { label: "珊瑚", value: "#FB7185" },
+  { label: "淡紫", value: "#A78BFA" },
+] as const;
 
 export type FontSizeOption = "sm" | "md" | "lg";
 
@@ -99,9 +109,11 @@ export interface WindowLocalState {
   notesAlwaysOnTop: boolean;
   weatherClockAlwaysOnTop: boolean;
   calendarExpanded: boolean;
+  notesExpanded?: boolean;
   todoCollapsedBounds?: WindowGeometry;
   todoExpandedBounds?: WindowGeometry;
   notesBounds?: WindowGeometry;
+  notesExpandedBounds?: WindowGeometry;
   weatherClockBounds?: WindowGeometry;
 }
 

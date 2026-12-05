@@ -493,6 +493,8 @@ mod tests {
             id: "remote-1".to_string(),
             title: "另一台电脑的便签".to_string(),
             content: "同步成功".to_string(),
+            content_html: None,
+            color: None,
             tags: vec!["云端".to_string()],
             pinned: false,
             created_at: "2026-12-03 10:00:00".to_string(),
@@ -583,5 +585,41 @@ mod tests {
         assert!(!parsed_win.weather_clock_locked);
         assert!(!parsed_win.weather_clock_always_on_top);
         assert!(parsed_win.weather_clock_bounds.is_none());
+        assert!(!parsed_win.notes_expanded);
+        assert!(parsed_win.notes_expanded_bounds.is_none());
+
+        // Legacy NoteItem without contentHtml / color deserializes cleanly, rich NoteItem round-trips
+        let legacy_note_json = r#"{
+          "id": "n1",
+          "title": "旧纯文本便签",
+          "content": "第一行\n第二行",
+          "tags": ["入门"],
+          "pinned": false,
+          "createdAt": "2026-12-01 10:00:00",
+          "updatedAt": "2026-12-01 10:00:00"
+        }"#;
+        let parsed_note: crate::models::NoteItem =
+            serde_json::from_str(legacy_note_json).unwrap();
+        assert!(parsed_note.content_html.is_none());
+        assert!(parsed_note.color.is_none());
+
+        let rich_note_json = r##"{
+          "id": "n2",
+          "title": "富文本便签",
+          "content": "重点内容",
+          "contentHtml": "<p><mark>重点</mark><strong>内容</strong></p>",
+          "color": "#38BDF8",
+          "tags": [],
+          "pinned": true,
+          "createdAt": "2026-12-05 10:00:00",
+          "updatedAt": "2026-12-05 10:00:00"
+        }"##;
+        let parsed_rich: crate::models::NoteItem =
+            serde_json::from_str(rich_note_json).unwrap();
+        assert_eq!(
+            parsed_rich.content_html.as_deref(),
+            Some("<p><mark>重点</mark><strong>内容</strong></p>")
+        );
+        assert_eq!(parsed_rich.color.as_deref(), Some("#38BDF8"));
     }
 }

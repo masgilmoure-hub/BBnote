@@ -316,6 +316,105 @@ fn toggle_calendar_expanded(
 }
 
 #[tauri::command]
+fn toggle_notes_expanded(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    expanded: bool,
+) -> Result<WindowLocalState, String> {
+    let Some(win) = app.get_webview_window(WIN_NOTES) else {
+        return Err("找不到便签窗口".to_string());
+    };
+
+    let current_ws = state.storage.get_window_state();
+    if current_ws.notes_expanded == expanded {
+        return Ok(current_ws);
+    }
+
+    let work = logical_work_area(&win);
+    let (wx, _wy, ww, _wh) = work;
+    let cur_geom = read_logical_geometry(&win);
+    let (_, _, def_notes, _) = compute_default_geometries(&win);
+    let def_exp_w = 660u32.min((ww - 40).max(520) as u32);
+    let def_exp_geom = WindowGeometry {
+        x: wx + ww - def_exp_w as i32 - 20,
+        y: def_notes.y,
+        width: def_exp_w,
+        height: def_notes.height.max(420),
+    };
+
+    let target_geom = if let Some(cur) = &cur_geom {
+        let target_w = if expanded {
+            current_ws
+                .notes_expanded_bounds
+                .as_ref()
+                .map(|b| b.width)
+                .unwrap_or(def_exp_w)
+        } else {
+            current_ws
+                .notes_bounds
+                .as_ref()
+                .map(|b| b.width)
+                .unwrap_or(def_notes.width)
+        };
+        let target_h = if expanded {
+            cur.height.max(360)
+        } else {
+            cur.height
+        };
+
+        let center_x = cur.x + (cur.width as i32) / 2;
+        let on_right_half = center_x >= wx + ww / 2;
+        let desired_x = if on_right_half {
+            (cur.x + cur.width as i32) - target_w as i32
+        } else {
+            cur.x
+        };
+
+        clamp_geometry_to_work_area(
+            &WindowGeometry {
+                x: desired_x,
+                y: cur.y,
+                width: target_w,
+                height: target_h,
+            },
+            work,
+        )
+    } else if expanded {
+        def_exp_geom
+    } else {
+        def_notes
+    };
+
+    state.suppress_geom.store(true, Ordering::SeqCst);
+    let _ = win.set_min_size(Some(LogicalSize::new(
+        if expanded { 520.0 } else { 260.0 },
+        280.0,
+    )));
+    apply_geometry(&win, &target_geom);
+    state.suppress_geom.store(false, Ordering::SeqCst);
+
+    let updated = state.storage.update_window_state(|ws| {
+        if let Some(cur) = cur_geom {
+            if ws.notes_expanded {
+                ws.notes_expanded_bounds = Some(cur);
+            } else {
+                ws.notes_bounds = Some(cur);
+            }
+        }
+        ws.notes_expanded = expanded;
+        if expanded {
+            ws.notes_expanded_bounds = Some(target_geom.clone());
+        } else {
+            ws.notes_bounds = Some(target_geom.clone());
+        }
+    })?;
+
+    desktop::configure_desktop_window(&win, updated.notes_always_on_top);
+    let _ = app.emit("bbnote://window-state-updated", updated.clone());
+    Ok(updated)
+}
+
+#[tauri::command]
 fn set_data_dir(
     app: AppHandle,
     state: State<'_, AppState>,
@@ -393,7 +492,25 @@ fn apply_default_positions(app: &AppHandle, state: &AppState) -> Result<WindowLo
     let todo_target = if current.calendar_expanded { &def_exp } else { &def_col };
     apply_geometry(&todo_win, todo_target);
     if let Some(notes_win) = app.get_webview_window(WIN_NOTES) {
-        apply_geometry(&notes_win, &def_notes);
+        let work = logical_work_area(&notes_win);
+        let (wx, _wy, ww, _wh) = work;
+        let def_exp_w = 660u32.min((ww - 40).max(520) as u32);
+        let def_notes_exp = WindowGeometry {
+            x: wx + ww - def_exp_w as i32 - 20,
+            y: def_notes.y,
+            width: def_exp_w,
+            height: def_notes.height.max(420),
+        };
+        let notes_target = if current.notes_expanded {
+            &def_notes_exp
+        } else {
+            &def_notes
+        };
+        let _ = notes_win.set_min_size(Some(LogicalSize::new(
+            if current.notes_expanded { 520.0 } else { 260.0 },
+            280.0,
+        )));
+        apply_geometry(&notes_win, notes_target);
     }
     if let Some(weather_win) = app.get_webview_window(WIN_WEATHER) {
         apply_geometry(&weather_win, &def_weather);
@@ -404,6 +521,7 @@ fn apply_default_positions(app: &AppHandle, state: &AppState) -> Result<WindowLo
         ws.todo_expanded_bounds = Some(def_exp);
         ws.todo_collapsed_bounds = Some(def_col);
         ws.notes_bounds = Some(def_notes);
+        ws.notes_expanded_bounds = None;
         ws.weather_clock_bounds = Some(def_weather);
     })?;
     let _ = app.emit("bbnote://window-state-updated", updated.clone());
@@ -949,11 +1067,29 @@ fn initialize_windows(app: &AppHandle, state: &AppState) {
         }
 
         if let Some(notes_win) = app.get_webview_window(WIN_NOTES) {
-            let notes_geom = ws
-                .notes_bounds
-                .as_ref()
-                .map(|g| clamp_geometry_to_work_area(g, work))
-                .unwrap_or(def_notes);
+            let (wx, _wy, ww, _wh) = work;
+            let def_exp_w = 660u32.min((ww - 40).max(520) as u32);
+            let def_notes_exp = WindowGeometry {
+                x: wx + ww - def_exp_w as i32 - 20,
+                y: def_notes.y,
+                width: def_exp_w,
+                height: def_notes.height.max(420),
+            };
+            let notes_geom = if ws.notes_expanded {
+                ws.notes_expanded_bounds
+                    .as_ref()
+                    .map(|g| clamp_geometry_to_work_area(g, work))
+                    .unwrap_or(def_notes_exp)
+            } else {
+                ws.notes_bounds
+                    .as_ref()
+                    .map(|g| clamp_geometry_to_work_area(g, work))
+                    .unwrap_or(def_notes)
+            };
+            let _ = notes_win.set_min_size(Some(LogicalSize::new(
+                if ws.notes_expanded { 520.0 } else { 260.0 },
+                280.0,
+            )));
             apply_geometry(&notes_win, &notes_geom);
             let _ = notes_win.set_resizable(!ws.notes_locked);
             desktop::apply_window_blur(&notes_win, data.settings.blur_enabled, data.settings.opacity);
@@ -1075,7 +1211,11 @@ pub fn run() {
                                         ws.todo_collapsed_bounds = Some(geom);
                                     }
                                 } else if label == WIN_NOTES {
-                                    ws.notes_bounds = Some(geom);
+                                    if ws.notes_expanded {
+                                        ws.notes_expanded_bounds = Some(geom);
+                                    } else {
+                                        ws.notes_bounds = Some(geom);
+                                    }
                                 } else if label == WIN_WEATHER {
                                     ws.weather_clock_bounds = Some(geom);
                                 }
@@ -1093,6 +1233,7 @@ pub fn run() {
             set_window_always_on_top,
             set_window_visible,
             toggle_calendar_expanded,
+            toggle_notes_expanded,
             set_data_dir,
             export_backup,
             import_backup,

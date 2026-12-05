@@ -17,6 +17,7 @@ import {
   subscribeOpenSettings,
   subscribeWindowStateUpdated,
   toggleCalendarExpanded,
+  toggleNotesExpanded,
 } from "../api/bridge";
 import type { BbnoteData, BootstrapPayload, FontSizeOption, WindowLocalState } from "../types/bbnote";
 import { toDateKey } from "../utils/date";
@@ -61,12 +62,25 @@ function createMockBootstrap(): BootstrapPayload {
       notes: [
         {
           id: "note-mock-1",
-          title: "小冰贴使用提示",
-          content: "纯文本便签预览，支持标签筛选与搜索。",
+          title: "小冰贴小记事本使用提示",
+          content: "核心排版\n点击右上角 Aa 呼出苹果备忘录风格排版浮层，支持小标题、加粗、荧光高亮、圆点/数字列表与分隔线。\n悬停卡片可直接复制纯文本、置顶或删除。",
+          contentHtml:
+            "<h3>核心排版</h3><p>点击右上角 <strong>Aa</strong> 呼出苹果备忘录风格排版浮层，支持小标题、<strong>加粗</strong>、<mark>荧光高亮</mark>、圆点/数字列表与分隔线。</p><ul><li><p>行首敲 <code># </code> / <code>- </code> / <code>1. </code> 自动切换样式</p></li><li><p>悬停列表卡片可一键复制纯文本、置顶或删除</p></li></ul>",
+          color: "#38BDF8",
           tags: ["入门", "记录"],
+          pinned: true,
+          createdAt: "2026-12-05 17:30:00",
+          updatedAt: "2026-12-05 17:30:00",
+        },
+        {
+          id: "note-mock-2",
+          title: "周会灵感速记",
+          content: "1. 梳理下周产品演示节奏\n2. 参考链接 https://github.com/masgilmoure-hub/BBnote",
+          color: "#FBBF24",
+          tags: ["工作"],
           pinned: false,
-          createdAt: "2026-12-02 22:00:00",
-          updatedAt: "2026-12-02 22:00:00",
+          createdAt: "2026-12-05 16:10:00",
+          updatedAt: "2026-12-05 16:10:00",
         },
       ],
       categories: [
@@ -93,6 +107,7 @@ function createMockBootstrap(): BootstrapPayload {
       notesAlwaysOnTop: false,
       weatherClockAlwaysOnTop: false,
       calendarExpanded: true,
+      notesExpanded: false,
     },
     dataDir: "Local Preview",
     isCustomDataDir: false,
@@ -355,6 +370,15 @@ export function useBbnoteStore(onOpenSettingsRequested?: () => void) {
     setWindowState(ws);
   }, []);
 
+  const setNotesExpanded = useCallback(async (expanded: boolean) => {
+    if (!isTauriEnv()) {
+      setWindowState((prev) => (prev ? { ...prev, notesExpanded: expanded } : prev));
+      return;
+    }
+    const ws = await toggleNotesExpanded(expanded);
+    setWindowState(ws);
+  }, []);
+
   const updateDataDir = useCallback(async (newDir: string | null) => {
     const payload = await changeDataDir(newDir);
     setData(payload.data);
@@ -402,6 +426,7 @@ export function useBbnoteStore(onOpenSettingsRequested?: () => void) {
     toggleAlwaysOnTop,
     toggleWindowVisible,
     setCalendarExpanded,
+    setNotesExpanded,
     updateDataDir,
     updateAutostart,
     exportBackup,
