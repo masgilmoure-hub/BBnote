@@ -3500,3 +3500,106 @@ input[type="checkbox"] {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
+
+/* ========================
+   v0.3: In-App Auto-Updater Card & Subtle Startup Toast
+   ======================== */
+.update-card {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 9px 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(56, 189, 248, 0.32);
+  background: rgba(56, 189, 248, 0.08);
+}
+
+.update-card-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.update-new-badge {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: #bae6fd;
+}
+
+.update-notes-text {
+  font-size: 11.5px;
+  line-height: 1.48;
+  color: var(--text-secondary);
+  white-space: pre-wrap;
+  max-height: 84px;
+  overflow-y: auto;
+}
+
+.update-progress-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.update-progress-track {
+  width: 100%;
+  height: 5px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.12);
+  overflow: hidden;
+}
+
+.update-progress-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #38bdf8, #4ade80);
+  transition: width 160ms ease;
+}
+
+.update-progress-label {
+  font-size: 11px;
+  color: #7dd3fc;
+  font-variant-numeric: tabular-nums;
+}
+
+.update-hint-text {
+  font-size: 11.5px;
+  color: #86efac;
+}
+
+.update-error-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11.5px;
+  color: #fca5a5;
+  line-height: 1.4;
+}
+
+.update-banner-toast {
+  position: fixed;
+  left: 50%;
+  bottom: 14px;
+  transform: translateX(-50%);
+  z-index: 95;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px 6px 12px;
+  border-radius: 999px;
+  border: 1px solid rgba(56, 189, 248, 0.42);
+  background: rgba(16, 22, 34, 0.94);
+  color: #e0f2fe;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.55);
+  text-shadow: none;
+  font-size: 12px;
+  animation: fadeInScrim 160ms ease-out;
+}
+
+.update-banner-text {
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}

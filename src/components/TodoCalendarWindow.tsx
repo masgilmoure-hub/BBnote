@@ -25,6 +25,11 @@ import { openExternalUrl, startWindowDragging } from "../api/bridge";
 import { useBbnoteStore } from "../hooks/useBbnoteStore";
 import { useUndoToast } from "../hooks/useUndoToast";
 import {
+  checkAppUpdate,
+  installAppUpdate,
+  type AppUpdateHandle,
+} from "../utils/updater";
+import {
   EVENT_COLORS,
   type RecurrenceRule,
   type TodoCategory,
@@ -158,6 +163,9 @@ export function TodoCalendarWindow() {
   // Event Dialog & Month +N Overflow Popover state
   const [eventDialogOpen, setEventDialogOpen] = useState(false);
   const [eventDraft, setEventDraft] = useState<EventDraft | null>(null);
+  const [pendingUpdate, setPendingUpdate] = useState<AppUpdateHandle | null>(null);
+  const [bannerInstalling, setBannerInstalling] = useState(false);
+  const [bannerPct, setBannerPct] = useState<number | null>(null);
   const [overflowPopover, setOverflowPopover] = useState<{
     dateKey: string;
     rect: DOMRect;
@@ -213,6 +221,25 @@ export function TodoCalendarWindow() {
   useEffect(() => {
     return () => {
       Object.values(completingTimersRef.current).forEach((t) => window.clearTimeout(t));
+    };
+  }, []);
+
+  // Gentle silent update check once after startup (desktop app only)
+  useEffect(() => {
+    let cancelled = false;
+    const timer = window.setTimeout(async () => {
+      try {
+        const update = await checkAppUpdate();
+        if (!cancelled && update) {
+          setPendingUpdate(update);
+        }
+      } catch {
+        // Silent failure: never bother the user when offline or GitHub is unreachable
+      }
+    }, 8000);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
     };
   }, []);
 
@@ -2196,6 +2223,47 @@ export function TodoCalendarWindow() {
         onMouseEnter={pauseUndoTimer}
         onMouseLeave={resumeUndoTimer}
       />
+
+      {pendingUpdate && !undoToast && (
+        <div className="update-banner-toast" role="status" aria-live="polite">
+          <span className="update-banner-text">
+            {bannerInstalling
+              ? bannerPct !== null
+                ? `正在更新 v${pendingUpdate.version} (${bannerPct}%)…`
+                : `正在下载更新 v${pendingUpdate.version}…`
+              : `发现新版本 v${pendingUpdate.version}`}
+          </span>
+          {!bannerInstalling && (
+            <>
+              <button
+                type="button"
+                className="todo-confirm-btn"
+                style={{ height: 22, padding: "0 9px", fontSize: 11 }}
+                onClick={async () => {
+                  setBannerInstalling(true);
+                  setBannerPct(0);
+                  try {
+                    await installAppUpdate(pendingUpdate, (pct) => setBannerPct(pct));
+                  } catch {
+                    setBannerInstalling(false);
+                    setSettingsOpen(true);
+                  }
+                }}
+              >
+                立即更新
+              </button>
+              <button
+                type="button"
+                className="undo-toast-close"
+                aria-label="稍后提醒"
+                onClick={() => setPendingUpdate(null)}
+              >
+                <X size={13} />
+              </button>
+            </>
+          )}
+        </div>
+      )}
     </div>
   );
 }

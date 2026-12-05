@@ -1,11 +1,30 @@
 import { useEffect, useId, useRef, useState } from "react";
-import { FolderOpen, RotateCcw, Upload, Download, X } from "lucide-react";
 import {
+  ArrowDownToLine,
+  Download,
+  ExternalLink,
+  FolderOpen,
+  RefreshCw,
+  RotateCcw,
+  Upload,
+  X,
+} from "lucide-react";
+import {
+  isTauriEnv,
+  openExternalUrl,
   pickBackupExportPath,
   pickBackupImportPath,
   pickDataDirectory,
 } from "../api/bridge";
 import type { AppSettings, FontSizeOption } from "../types/bbnote";
+import {
+  checkAppUpdate,
+  formatUpdateError,
+  getCurrentAppVersion,
+  installAppUpdate,
+  RELEASES_PAGE_URL,
+  type AppUpdateHandle,
+} from "../utils/updater";
 
 interface SettingsDialogProps {
   open: boolean;
@@ -48,6 +67,20 @@ export function SettingsDialog({
   const titleId = useId();
   const [statusMsg, setStatusMsg] = useState("");
   const [busy, setBusy] = useState(false);
+
+  // Auto-updater state
+  const [appVersion, setAppVersion] = useState<string>("0.3.1");
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [availableUpdate, setAvailableUpdate] = useState<AppUpdateHandle | null>(null);
+  const [updateHint, setUpdateHint] = useState<string>("");
+  const [updateError, setUpdateError] = useState<string>("");
+  const [installingUpdate, setInstallingUpdate] = useState(false);
+  const [downloadPct, setDownloadPct] = useState<number | null>(null);
+  const [installPhase, setInstallPhase] = useState<"downloading" | "installing">("downloading");
+
+  useEffect(() => {
+    void getCurrentAppVersion().then(setAppVersion);
+  }, []);
 
   useEffect(() => {
     const dialog = dialogRef.current;
@@ -175,6 +208,45 @@ export function SettingsDialog({
       setStatusMsg(checked ? "已打开时钟与天气窗口" : "已关闭时钟与天气窗口");
     } catch (err) {
       setStatusMsg(`切换失败：${String(err)}`);
+    }
+  };
+
+  const handleCheckUpdate = async () => {
+    if (!isTauriEnv()) {
+      setUpdateError("");
+      setUpdateHint("浏览器预览模式不支持自动更新，请在实际安装包中使用");
+      return;
+    }
+    setCheckingUpdate(true);
+    setUpdateError("");
+    setUpdateHint("");
+    try {
+      const update = await checkAppUpdate();
+      setAvailableUpdate(update);
+      if (!update) {
+        setUpdateHint(`已是最新版本（v${appVersion}）`);
+      }
+    } catch (err) {
+      setUpdateError(formatUpdateError(err));
+    } finally {
+      setCheckingUpdate(false);
+    }
+  };
+
+  const handleInstallUpdate = async () => {
+    if (!availableUpdate || installingUpdate) return;
+    setInstallingUpdate(true);
+    setUpdateError("");
+    setDownloadPct(0);
+    setInstallPhase("downloading");
+    try {
+      await installAppUpdate(availableUpdate, (pct, phase) => {
+        setDownloadPct(pct);
+        setInstallPhase(phase);
+      });
+    } catch (err) {
+      setUpdateError(formatUpdateError(err));
+      setInstallingUpdate(false);
     }
   };
 
@@ -341,6 +413,89 @@ export function SettingsDialog({
               恢复默认位置
             </button>
           </div>
+        </div>
+
+        {/* Version & Auto-Update */}
+        <div className="field-group">
+          <span className="field-label">
+            <span>版本与更新（当前 v{appVersion}）</span>
+            <button
+              type="button"
+              className="todo-mini-link"
+              onClick={() => void openExternalUrl(RELEASES_PAGE_URL)}
+            >
+              <ExternalLink size={11} style={{ verticalAlign: "-1px", marginRight: 3 }} />
+              发布页
+            </button>
+          </span>
+
+          {availableUpdate ? (
+            <div className="update-card">
+              <div className="update-card-top">
+                <span className="update-new-badge">发现新版本 v{availableUpdate.version}</span>
+                {!installingUpdate && (
+                  <button
+                    type="button"
+                    className="todo-confirm-btn"
+                    onClick={() => void handleInstallUpdate()}
+                  >
+                    <ArrowDownToLine size={12} style={{ marginRight: 4 }} />
+                    立即更新
+                  </button>
+                )}
+              </div>
+              {availableUpdate.body && (
+                <div className="update-notes-text">{availableUpdate.body}</div>
+              )}
+              {installingUpdate && (
+                <div className="update-progress-wrap">
+                  <div className="update-progress-track">
+                    <div
+                      className="update-progress-fill"
+                      style={{ width: `${downloadPct ?? 35}%` }}
+                    />
+                  </div>
+                  <span className="update-progress-label">
+                    {installPhase === "installing"
+                      ? "下载完成，正在安装并重启…"
+                      : downloadPct !== null
+                        ? `正在下载更新… ${downloadPct}%`
+                        : "正在下载更新…"}
+                  </span>
+                </div>
+              )}
+            </div>
+          ) : (
+            <div className="btn-row" style={{ alignItems: "center" }}>
+              <button
+                type="button"
+                className="btn-secondary"
+                disabled={checkingUpdate || installingUpdate}
+                onClick={() => void handleCheckUpdate()}
+              >
+                <RefreshCw
+                  size={13}
+                  className={checkingUpdate ? "is-spinning" : ""}
+                  style={{ verticalAlign: "-2px", marginRight: 5 }}
+                />
+                {checkingUpdate ? "正在检查…" : "检查更新"}
+              </button>
+              {updateHint && <span className="update-hint-text">{updateHint}</span>}
+            </div>
+          )}
+
+          {updateError && (
+            <div className="update-error-row">
+              <span>{updateError}</span>
+              <button
+                type="button"
+                className="todo-mini-link"
+                onClick={() => void openExternalUrl(RELEASES_PAGE_URL)}
+              >
+                手动下载
+              </button>
+            </div>
+          )}
         </div>
 
         <div className="dialog-footer">

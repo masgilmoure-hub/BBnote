@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "小冰贴",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "identifier": "com.bbnote.desktop",
   "build": {
     "beforeDevCommand": "npm run dev",
@@ -67,6 +67,7 @@
   },
   "bundle": {
     "active": true,
+    "createUpdaterArtifacts": true,
     "targets": ["nsis"],
     "icon": [
       "icons/32x32.png",
@@ -78,6 +79,17 @@
       "nsis": {
         "languages": ["SimpChinese", "English"],
         "displayLanguageSelector": false
+      }
+    }
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDAwMEFGNDcxQjEwNjQwRDYKUldUV1FBYXhjZlFLQUtEdGpyeUJ3QlVHR1ZLTWtaQllaODhVR2hMUDNNK1NjTU52TVRPVnBLWFEK",
+      "endpoints": [
+        "https://github.com/masgilmoure-hub/BBnote/releases/latest/download/latest.json"
+      ],
+      "windows": {
+        "installMode": "passive"
       }
     }
   }
