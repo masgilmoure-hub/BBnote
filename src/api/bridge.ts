@@ -71,9 +71,24 @@ export async function resetWindowPositions(): Promise<WindowLocalState> {
   return invoke<WindowLocalState>("reset_window_positions");
 }
 
+export type WindowResizeDirection =
+  | "East"
+  | "North"
+  | "NorthEast"
+  | "NorthWest"
+  | "South"
+  | "SouthEast"
+  | "SouthWest"
+  | "West";
+
 export async function startWindowDragging(): Promise<void> {
   if (!isTauriEnv()) return;
   await getCurrentWindow().startDragging();
+}
+
+export async function startWindowResizing(direction: WindowResizeDirection): Promise<void> {
+  if (!isTauriEnv()) return;
+  await getCurrentWindow().startResizeDragging(direction);
 }
 
 export async function pickDataDirectory(): Promise<string | null> {

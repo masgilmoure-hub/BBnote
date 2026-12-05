@@ -559,6 +559,18 @@ mod tests {
         assert!(parsed_empty.categories.is_empty());
         assert_eq!(parsed_empty.settings.weather_mode, "auto");
         assert!(parsed_empty.settings.weather_location.is_none());
+        assert!(parsed_empty.settings.snow_effect);
+
+        let snow_off_json = r#"{
+          "opacity": 0.48,
+          "fontSize": "md",
+          "blurEnabled": false,
+          "autostart": false,
+          "snowEffect": false
+        }"#;
+        let parsed_snow_off: crate::models::AppSettings =
+            serde_json::from_str(snow_off_json).unwrap();
+        assert!(!parsed_snow_off.snow_effect);
 
         // Legacy WindowLocalState without weatherClock* fields defaults cleanly
         let legacy_win_json = r#"{

@@ -3603,3 +3603,238 @@ input[type="checkbox"] {
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
 }
+
+
+/* ========================
+   v0.4: Winter Snowfall Ambiance & Upward Roof Snowbank
+   ======================== */
+.widget-stage {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  background: transparent;
+}
+
+.widget-stage.has-snow-roof {
+  padding-top: 7px;
+}
+
+.widget-stage > .widget-shell {
+  flex: 1;
+  min-height: 0;
+  height: auto;
+}
+
+.widget-shell {
+  position: relative;
+}
+
+/* Top resize handles aligned to the visible glass card edge when snow roof shifts it down */
+.top-resize-handle {
+  position: absolute;
+  top: 0;
+  z-index: 25;
+  user-select: none;
+}
+
+.top-resize-nw {
+  left: 0;
+  width: 11px;
+  height: 11px;
+  cursor: nwse-resize;
+}
+
+.top-resize-ne {
+  right: 0;
+  width: 11px;
+  height: 11px;
+  cursor: nesw-resize;
+}
+
+.top-resize-n {
+  left: 11px;
+  right: 11px;
+  height: 5px;
+  cursor: ns-resize;
+}
+
+.snow-roof-band {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 8px;
+  z-index: 5;
+  pointer-events: none;
+  user-select: none;
+  overflow: hidden;
+  animation: snowCapFadeIn 420ms ease-out;
+}
+
+.snow-roof-svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  filter: drop-shadow(0 1px 3px rgba(147, 197, 253, 0.34));
+}
+
+.snow-sky-speck {
+  position: absolute;
+  top: -3px;
+  border-radius: 50%;
+  background: rgba(191, 219, 254, 0.85);
+  box-shadow: 0 0 2px rgba(255, 255, 255, 0.65);
+  will-change: transform, opacity;
+  animation-name: bbnoteSkySpeckFall;
+  animation-timing-function: linear;
+  animation-iteration-count: infinite;
+}
+
+@keyframes bbnoteSkySpeckFall {
+  0% {
+    transform: translate3d(0, -2px, 0);
+    opacity: 0;
+  }
+  25% {
+    opacity: 0.85;
+  }
+  85% {
+    opacity: 0.72;
+  }
+  100% {
+    transform: translate3d(3px, 7px, 0);
+    opacity: 0;
+  }
+}
+
+@keyframes snowCapFadeIn {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.snow-overlay {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 0;
+  pointer-events: none;
+  overflow: hidden;
+  user-select: none;
+}
+
+/* Subtle top winter frost rim glow */
+.snow-overlay::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    180deg,
+    rgba(224, 242, 254, 0.09) 0%,
+    rgba(186, 230, 253, 0.03) 42%,
+    transparent 100%
+  );
+}
+
+/* Main & Notes windows: crisp 56px feathered top-bar band (zero content interference) */
+.snow-overlay.is-header {
+  height: 56px;
+  z-index: 2;
+  border-top-left-radius: 12px;
+  border-top-right-radius: 12px;
+  -webkit-mask-image: linear-gradient(
+    to bottom,
+    rgba(0, 0, 0, 0.95) 0%,
+    rgba(0, 0, 0, 0.82) 52%,
+    transparent 100%
+  );
+  mask-image: linear-gradient(
+    to bottom,
+    rgba(0, 0, 0, 0.95) 0%,
+    rgba(0, 0, 0, 0.82) 52%,
+    transparent 100%
+  );
+}
+
+/* Weather & Clock widget: gentle full-card snowfall behind numerals */
+.snow-overlay.is-full {
+  inset: 0;
+  z-index: 0;
+  border-radius: 12px;
+}
+
+.weather-header,
+.weather-main {
+  position: relative;
+  z-index: 1;
+}
+
+.snow-flake {
+  position: absolute;
+  top: -8px;
+  border-radius: 50%;
+  background: radial-gradient(
+    circle at 35% 35%,
+    rgba(255, 255, 255, 0.96) 0%,
+    rgba(224, 242, 254, 0.78) 65%,
+    rgba(224, 242, 254, 0) 100%
+  );
+  will-change: transform;
+  animation-timing-function: linear;
+  animation-iteration-count: infinite;
+}
+
+.snow-flake.is-near {
+  box-shadow: 0 0 3.5px rgba(224, 242, 254, 0.48);
+}
+
+.snow-overlay.is-header .snow-flake {
+  animation-name: bbnoteSnowHeader;
+}
+
+.snow-overlay.is-full .snow-flake {
+  animation-name: bbnoteSnowFull;
+}
+
+.snow-overlay.is-paused .snow-flake {
+  animation-play-state: paused;
+}
+
+@keyframes bbnoteSnowHeader {
+  0% {
+    transform: translate3d(0, -6px, 0);
+  }
+  50% {
+    transform: translate3d(var(--sx-mid, 5px), 30px, 0);
+  }
+  100% {
+    transform: translate3d(var(--sx-end, 8px), 64px, 0);
+  }
+}
+
+@keyframes bbnoteSnowFull {
+  0% {
+    transform: translate3d(0, -10px, 0);
+  }
+  33% {
+    transform: translate3d(var(--sx-mid, 6px), 34vh, 0);
+  }
+  66% {
+    transform: translate3d(calc(var(--sx-mid, 6px) * 0.45), 68vh, 0);
+  }
+  100% {
+    transform: translate3d(var(--sx-end, 10px), calc(100vh + 14px), 0);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .snow-flake,
+  .snow-sky-speck {
+    animation-play-state: paused;
+  }
+}

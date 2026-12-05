@@ -79,6 +79,7 @@ function createMockBootstrap(): BootstrapPayload {
         blurEnabled: true,
         autostart: false,
         weatherMode: "auto",
+        snowEffect: true,
       },
     },
     windowState: {

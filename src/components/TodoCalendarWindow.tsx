@@ -55,6 +55,8 @@ import {
 import { extractUrls } from "../utils/url";
 import { EventDialog, todoToDraft, type EventDraft } from "./EventDialog";
 import { SettingsDialog } from "./SettingsDialog";
+import { RoofSnowBank, SnowOverlay } from "./SnowOverlay";
+import { TopResizeHandles } from "./TopResizeHandles";
 import { UndoToast } from "./UndoToast";
 import { AutoGrowTitle } from "./AutoGrowTitle";
 import { DayOverflowPopover } from "./DayOverflowPopover";
@@ -1140,10 +1142,20 @@ export function TodoCalendarWindow() {
   const monthOverflowLanes = Math.max(1, Math.floor((monthAvailH - 16 + 2) / 18));
   const weekMaxLanes = Math.max(2, Math.floor((Math.max(30, effectiveGridH - 32) + 4) / 26));
 
+  const snowEnabled = data.settings.snowEffect !== false;
+
   return (
-    <div className={`widget-shell ${locked ? "is-locked" : ""}`}>
-      <div
-        ref={bodyRef}
+    <div className={`widget-stage ${snowEnabled ? "has-snow-roof" : ""}`}>
+      <RoofSnowBank enabled={snowEnabled} wide={calendarExpanded} />
+      <div className={`widget-shell ${locked ? "is-locked" : ""}`}>
+        <TopResizeHandles enabled={!locked && snowEnabled} />
+        <SnowOverlay
+          enabled={snowEnabled}
+          variant="header"
+          density={calendarExpanded ? "wide" : "compact"}
+        />
+        <div
+          ref={bodyRef}
         className={`todo-cal-body ${calendarExpanded ? "is-expanded" : ""} ${
           calendarExpanded && todoSidebarHidden ? "todo-hidden" : ""
         }`}
@@ -2281,6 +2293,7 @@ export function TodoCalendarWindow() {
           )}
         </div>
       )}
+      </div>
     </div>
   );
 }

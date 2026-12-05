@@ -162,6 +162,7 @@ fn save_data(
     data: BbnoteData,
 ) -> Result<BbnoteData, String> {
     let saved = state.storage.save_data(data)?;
+    desktop::set_snow_roof_active(saved.settings.snow_effect);
     let _ = app.emit("bbnote://data-updated", saved.clone());
     Ok(saved)
 }
@@ -321,6 +322,7 @@ fn set_data_dir(
     new_dir: Option<String>,
 ) -> Result<BootstrapPayload, String> {
     let data = state.storage.change_data_dir(&app, new_dir)?;
+    desktop::set_snow_roof_active(data.settings.snow_effect);
     apply_blur_all(&app, data.settings.blur_enabled, data.settings.opacity);
     let payload = build_bootstrap(&state);
     let _ = app.emit("bbnote://data-updated", data);
@@ -340,6 +342,7 @@ fn import_backup(
     file_path: String,
 ) -> Result<BbnoteData, String> {
     let imported = state.storage.import_backup(&file_path)?;
+    desktop::set_snow_roof_active(imported.settings.snow_effect);
     apply_blur_all(&app, imported.settings.blur_enabled, imported.settings.opacity);
     let _ = app.emit("bbnote://data-updated", imported.clone());
     Ok(imported)
@@ -912,6 +915,7 @@ fn setup_tray(app: &AppHandle, ws: &WindowLocalState) -> tauri::Result<TrayHandl
 fn initialize_windows(app: &AppHandle, state: &AppState) {
     let data = state.storage.get_data();
     let ws = state.storage.get_window_state();
+    desktop::set_snow_roof_active(data.settings.snow_effect);
 
     if let Some(todo_win) = app.get_webview_window(WIN_TODO) {
         let work = logical_work_area(&todo_win);

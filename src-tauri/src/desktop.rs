@@ -14,8 +14,9 @@ mod win_impl {
     use windows::core::w;
     use windows::Win32::Foundation::{BOOL, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
     use windows::Win32::Graphics::Dwm::{
-        DwmGetWindowAttribute, DwmSetWindowAttribute, DWMWA_CLOAKED, DWMWA_EXCLUDED_FROM_PEEK,
-        DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
+        DwmGetWindowAttribute, DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_CLOAKED,
+        DWMWA_COLOR_NONE, DWMWA_EXCLUDED_FROM_PEEK, DWMWA_WINDOW_CORNER_PREFERENCE,
+        DWMWCP_DONOTROUND,
     };
     use windows::Win32::Graphics::Gdi::{
         GetMonitorInfoW, MonitorFromRect, MONITORINFO, MONITOR_DEFAULTTONEAREST,
@@ -30,11 +31,12 @@ mod win_impl {
         IsWindowVisible, KillTimer, SetTimer, SetWindowLongPtrW, SetWindowPos, ShowWindow,
         EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MINIMIZEEND, EVENT_SYSTEM_MINIMIZESTART,
         GWL_EXSTYLE, GWLP_HWNDPARENT, GWL_STYLE, GW_HWNDNEXT, GW_HWNDPREV, GW_OWNER,
-        HWND_NOTOPMOST, HWND_TOPMOST, SC_MINIMIZE, SIZE_MINIMIZED, SWP_FRAMECHANGED,
-        SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_RESTORE, SW_SHOWNOACTIVATE,
-        WINDOWPOS, WINEVENT_OUTOFCONTEXT, WM_ENTERSIZEMOVE, WM_EXITSIZEMOVE, WM_MOVING,
-        WM_NCDESTROY, WM_SIZE, WM_SYSCOMMAND, WM_TIMER, WM_WINDOWPOSCHANGING, WS_EX_APPWINDOW,
-        WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_MINIMIZEBOX,
+        HTLEFT, HTRIGHT, HTTOPLEFT, HTTOPRIGHT, HWND_NOTOPMOST, HWND_TOPMOST, SC_MINIMIZE,
+        SIZE_MINIMIZED, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
+        SW_RESTORE, SW_SHOWNOACTIVATE, WINDOWPOS, WINEVENT_OUTOFCONTEXT, WM_ENTERSIZEMOVE,
+        WM_EXITSIZEMOVE, WM_MOVING, WM_NCDESTROY, WM_NCHITTEST, WM_SIZE, WM_SYSCOMMAND,
+        WM_TIMER, WM_WINDOWPOSCHANGING, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+        WS_MINIMIZEBOX, WS_THICKFRAME,
     };
 
     const SUBCLASS_ID: usize = 0xBB40_7E02;
@@ -50,6 +52,11 @@ mod win_impl {
     static DRAG_ANCHORS: OnceLock<Mutex<HashMap<isize, DragAnchor>>> = OnceLock::new();
     static HOOK_INIT: Once = Once::new();
     static IN_ZORDER_UPDATE: AtomicBool = AtomicBool::new(false);
+    static SNOW_ROOF_ACTIVE: AtomicBool = AtomicBool::new(true);
+
+    pub fn set_snow_roof_active(active: bool) {
+        SNOW_ROOF_ACTIVE.store(active, Ordering::Relaxed);
+    }
 
     fn modes_map() -> &'static Mutex<HashMap<isize, bool>> {
         WINDOW_MODES.get_or_init(|| Mutex::new(HashMap::new()))
@@ -515,6 +522,34 @@ mod win_impl {
                     (*wp).hwndInsertAfter = compute_desktop_insert_after(hwnd);
                 }
             }
+        } else if umsg == WM_NCHITTEST {
+            let res = DefSubclassProc(hwnd, umsg, wparam, lparam);
+            if SNOW_ROOF_ACTIVE.load(Ordering::Relaxed)
+                && (GetWindowLongPtrW(hwnd, GWL_STYLE) & WS_THICKFRAME.0 as isize) != 0
+            {
+                let hit = res.0 as u32;
+                if hit == HTLEFT || hit == HTRIGHT {
+                    let pt_y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
+                    let mut wr = RECT::default();
+                    if GetWindowRect(hwnd, &mut wr).is_ok() {
+                        let dpi = GetDpiForWindow(hwnd);
+                        let sf = if dpi > 0 { dpi as f64 / 96.0 } else { 1.0 };
+                        let local_y = pt_y - wr.top;
+                        let top_inset = (7.0 * sf).round() as i32;
+                        let top_margin = (5.0 * sf).round() as i32;
+                        let corner_reach = (14.0 * sf).round() as i32;
+                        if local_y >= top_inset - top_margin && local_y <= top_inset + corner_reach
+                        {
+                            return LRESULT(if hit == HTLEFT {
+                                HTTOPLEFT as isize
+                            } else {
+                                HTTOPRIGHT as isize
+                            });
+                        }
+                    }
+                }
+            }
+            return res;
         } else if umsg == WM_NCDESTROY {
             let _ = KillTimer(hwnd, WATCHDOG_TIMER_ID);
             if let Ok(mut m) = modes_map().lock() {
@@ -569,12 +604,22 @@ mod win_impl {
                 std::mem::size_of::<BOOL>() as u32,
             );
 
-            let corner_pref = DWMWCP_ROUND;
+            // Disable Win11 DWM outer rounding & 1px frame border so our CSS glass card
+            // renders its own 12px corners and the transparent top snow-roof sky stays invisible.
+            let corner_pref = DWMWCP_DONOTROUND;
             let _ = DwmSetWindowAttribute(
                 hwnd,
                 DWMWA_WINDOW_CORNER_PREFERENCE,
                 &corner_pref as *const _ as *const c_void,
                 std::mem::size_of_val(&corner_pref) as u32,
+            );
+
+            let border_none: u32 = DWMWA_COLOR_NONE;
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_BORDER_COLOR,
+                &border_none as *const u32 as *const c_void,
+                std::mem::size_of::<u32>() as u32,
             );
 
             if !already_registered {
@@ -689,6 +734,16 @@ pub fn reveal_desktop_window(window: &WebviewWindow, always_on_top: bool) {
     {
         let _ = window.show();
         let _ = window.unminimize();
+    }
+}
+
+pub fn set_snow_roof_active(active: bool) {
+    #[cfg(target_os = "windows")]
+    win_impl::set_snow_roof_active(active);
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = active;
     }
 }
 

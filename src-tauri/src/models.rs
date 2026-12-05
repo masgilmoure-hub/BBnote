@@ -119,6 +119,9 @@ pub struct AppSettings {
     pub weather_mode: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub weather_location: Option<WeatherLocation>,
+    /// Gentle winter snowfall ambiance (defaults to true)
+    #[serde(default = "default_true")]
+    pub snow_effect: bool,
 }
 
 fn default_opacity() -> f64 {
@@ -146,6 +149,7 @@ impl Default for AppSettings {
             autostart: false,
             weather_mode: default_weather_mode(),
             weather_location: None,
+            snow_effect: true,
         }
     }
 }

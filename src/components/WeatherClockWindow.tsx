@@ -22,6 +22,8 @@ import {
 } from "lucide-react";
 import { startWindowDragging } from "../api/bridge";
 import { useBbnoteStore } from "../hooks/useBbnoteStore";
+import { RoofSnowBank, SnowOverlay } from "./SnowOverlay";
+import { TopResizeHandles } from "./TopResizeHandles";
 import type { WeatherLocation } from "../types/bbnote";
 import { pad2 } from "../utils/date";
 import {
@@ -317,12 +319,18 @@ export function WeatherClockWindow() {
     );
   }
 
+  const snowEnabled = data.settings.snowEffect !== false;
+
   return (
-    <div
-      className={`widget-shell weather-shell ${locked ? "is-locked" : ""}`}
-      onMouseDown={handleDragMouseDown}
-    >
-      {/* Subtle Top Chrome Bar */}
+    <div className={`widget-stage ${snowEnabled ? "has-snow-roof" : ""}`}>
+      <RoofSnowBank enabled={snowEnabled} wide={false} />
+      <div
+        className={`widget-shell weather-shell ${locked ? "is-locked" : ""}`}
+        onMouseDown={handleDragMouseDown}
+      >
+        <TopResizeHandles enabled={!locked && snowEnabled} />
+        <SnowOverlay enabled={snowEnabled} variant="full" />
+        {/* Subtle Top Chrome Bar */}
       <header className="weather-header">
         <button
           type="button"
@@ -553,6 +561,7 @@ export function WeatherClockWindow() {
           </div>
         </div>
       )}
+      </div>
     </div>
   );
 }

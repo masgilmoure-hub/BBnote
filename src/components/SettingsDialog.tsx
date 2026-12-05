@@ -320,8 +320,16 @@ export function SettingsDialog({
           </div>
         </div>
 
-        {/* Window visibility & Autostart */}
+        {/* Ambiance, Window visibility & Autostart */}
         <div className="field-group">
+          <label className="toggle-row">
+            <span>冬日飘雪氛围</span>
+            <input
+              type="checkbox"
+              checked={settings.snowEffect !== false}
+              onChange={(e) => onUpdateSettings({ snowEffect: e.target.checked })}
+            />
+          </label>
           <label className="toggle-row">
             <span>显示独立便签窗口</span>
             <input

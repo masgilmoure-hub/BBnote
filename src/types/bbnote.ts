@@ -69,6 +69,7 @@ export interface AppSettings {
   autostart: boolean;
   weatherMode?: WeatherMode;
   weatherLocation?: WeatherLocation;
+  snowEffect?: boolean;
 }
 
 export interface BbnoteData {
