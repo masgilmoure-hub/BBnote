@@ -77,6 +77,35 @@ pub struct TodoItem {
     pub excluded_dates: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub category_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sort_order: Option<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CountdownItem {
+    pub id: String,
+    pub title: String,
+    /// "YYYY-MM-DD" (for lunar_yearly, stores reference solar date whose lunar month/day repeats annually)
+    pub target_date: String,
+    /// "countdown" | "countup"
+    #[serde(default = "default_countdown_mode")]
+    pub mode: String,
+    /// "none" | "monthly" | "yearly" | "lunar_yearly"
+    #[serde(default = "default_repeat_none")]
+    pub repeat: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+    #[serde(default)]
+    pub pinned: bool,
+}
+
+fn default_countdown_mode() -> String {
+    "countdown".to_string()
+}
+
+fn default_repeat_none() -> String {
+    "none".to_string()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -171,6 +200,8 @@ pub struct BbnoteData {
     pub notes: Vec<NoteItem>,
     #[serde(default = "default_categories")]
     pub categories: Vec<TodoCategory>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub countdowns: Vec<CountdownItem>,
     #[serde(default)]
     pub settings: AppSettings,
 }
@@ -201,7 +232,7 @@ impl Default for BbnoteData {
             todos: vec![
                 TodoItem {
                     id: "welcome-1".to_string(),
-                    title: "欢迎使用小冰贴！点左侧圆圈完成，拖动条目到右侧日历可排程".to_string(),
+                    title: "欢迎使用小冰贴！点圆圈完成，上下拖动排优先级，拖到右侧日历排程".to_string(),
                     content: None,
                     done: false,
                     pinned: true,
@@ -218,10 +249,11 @@ impl Default for BbnoteData {
                     completed_dates: Vec::new(),
                     excluded_dates: Vec::new(),
                     category_id: None,
+                    sort_order: None,
                 },
                 TodoItem {
                     id: "welcome-2".to_string(),
-                    title: "双击日历任意日期格，可新建跨天彩色日程或定时提醒".to_string(),
+                    title: "新增待办直接输入「明天 15:00」自动排期，双击日历格可设周期提醒".to_string(),
                     content: None,
                     done: false,
                     pinned: false,
@@ -238,6 +270,7 @@ impl Default for BbnoteData {
                     completed_dates: Vec::new(),
                     excluded_dates: Vec::new(),
                     category_id: None,
+                    sort_order: None,
                 },
                 TodoItem {
                     id: "welcome-3".to_string(),
@@ -258,13 +291,14 @@ impl Default for BbnoteData {
                     completed_dates: Vec::new(),
                     excluded_dates: Vec::new(),
                     category_id: None,
+                    sort_order: None,
                 },
             ],
             notes: vec![NoteItem {
                 id: "note-welcome-1".to_string(),
                 title: "小冰贴使用小贴士".to_string(),
-                content: "1. 右上角小锁可锁定窗口位置与大小，防止误触。\n2. 按 Win+D 显示桌面时，小冰贴会贴在桌面底层常驻不隐藏。\n3. 在设置里可以把数据目录改到 OneDrive / 坚果云文件夹，实现跨电脑无感同步。\n4. 便签里的网址会自动识别，例如 https://github.com 按点击即可打开。".to_string(),
-                content_html: None,
+                content: "快速上手\n1. 便签支持点击右上角「Aa」使用小标题、加粗、高亮与列表排版，点顶栏可一键展开双栏记事本。\n2. 时钟天气小窗右上角可添加倒数日（支持每月发薪日、公历与农历生日/纪念日），滚轮即可切换。\n3. 右上角小锁可防误触锁定；按 Win+D 显示桌面时，小冰贴会贴在桌面底层常驻不隐藏。\n4. 设置里可更改数据目录至 OneDrive / 坚果云实现跨电脑无感同步，也可以一键开关冬日飘雪氛围。".to_string(),
+                content_html: Some("<h3>快速上手</h3><ol><li><p>便签支持点击右上角 <strong>Aa</strong> 使用小标题、<strong>加粗</strong>、<mark>高亮</mark>与列表排版，点顶栏可一键展开双栏记事本。</p></li><li><p>时钟天气小窗右上角可添加<strong>倒数日</strong>（支持每月发薪日、公历与农历生日/纪念日），底部滚轮即可切换。</p></li><li><p>右上角小锁可防误触锁定；按 <strong>Win+D</strong> 显示桌面时，小冰贴会贴在桌面底层常驻不隐藏。</p></li><li><p>设置里可更改数据目录至 OneDrive / 坚果云实现跨电脑无感同步，也可以一键开关<strong>冬日飘雪氛围</strong>。</p></li></ol>".to_string()),
                 color: Some("#38BDF8".to_string()),
                 tags: vec!["小贴士".to_string(), "入门".to_string()],
                 pinned: true,
@@ -272,6 +306,7 @@ impl Default for BbnoteData {
                 updated_at: display_time,
             }],
             categories: default_categories(),
+            countdowns: Vec::new(),
             settings: AppSettings::default(),
         }
     }

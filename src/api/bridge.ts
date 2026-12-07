@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { emit, listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import { openUrl } from "@tauri-apps/plugin-opener";
@@ -151,4 +151,27 @@ export async function subscribeConfigUpdated(
 
 export async function subscribeOpenSettings(cb: () => void): Promise<UnlistenFn> {
   return getCurrentWindow().listen("bbnote://open-settings", () => cb());
+}
+
+export async function broadcastReplayTour(): Promise<void> {
+  window.dispatchEvent(new Event("bbnote:replay-tour"));
+  if (!isTauriEnv()) return;
+  try {
+    await emit("bbnote://replay-tour");
+  } catch {
+    // ignore if emit permission unavailable
+  }
+}
+
+export async function subscribeReplayTour(cb: () => void): Promise<UnlistenFn> {
+  const localHandler = () => cb();
+  window.addEventListener("bbnote:replay-tour", localHandler);
+  if (!isTauriEnv()) {
+    return () => window.removeEventListener("bbnote:replay-tour", localHandler);
+  }
+  const unlisten = await listen("bbnote://replay-tour", () => cb());
+  return () => {
+    window.removeEventListener("bbnote:replay-tour", localHandler);
+    unlisten();
+  };
 }

@@ -17,7 +17,12 @@ import {
   Unlock,
   X,
 } from "lucide-react";
-import { openExternalUrl, startWindowDragging } from "../api/bridge";
+import {
+  broadcastReplayTour,
+  openExternalUrl,
+  startWindowDragging,
+  subscribeReplayTour,
+} from "../api/bridge";
 import { useBbnoteStore } from "../hooks/useBbnoteStore";
 import { useUndoToast } from "../hooks/useUndoToast";
 import { NOTE_COLORS, type NoteItem } from "../types/bbnote";
@@ -26,6 +31,11 @@ import { extractUrls } from "../utils/url";
 import { SettingsDialog } from "./SettingsDialog";
 import { RoofSnowBank, SnowOverlay } from "./SnowOverlay";
 import { TopResizeHandles } from "./TopResizeHandles";
+import {
+  FeatureTour,
+  resetAllWindowTours,
+  type TourStep,
+} from "./FeatureTour";
 import { UndoToast } from "./UndoToast";
 import { AutoGrowTitle } from "./AutoGrowTitle";
 import {
@@ -65,8 +75,20 @@ function buildCopyableNoteText(note: NoteItem): string {
   return title || body;
 }
 
+const NOTES_TOUR_STEPS: TourStep[] = [
+  {
+    id: "notes-notepad",
+    targetSelector: "[data-tour='notes-expand-btn']",
+    title: "便签升级为桌面小记事本",
+    description:
+      "点这里可一键展开「左列表 + 右编辑」双栏模式；编辑页右上角新增 Aa 排版浮层（标题/加粗/高亮/列表），悬停卡片可一键复制纯文本。",
+    placement: "bottom",
+  },
+];
+
 export function NotesWindow() {
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [tourReplayNonce, setTourReplayNonce] = useState(0);
 
   const {
     data,
@@ -145,6 +167,19 @@ export function NotesWindow() {
         window.clearTimeout(copyTimerRef.current);
       }
     };
+  }, []);
+
+  useEffect(() => {
+    let unlisten: (() => void) | undefined;
+    void subscribeReplayTour(() => setTourReplayNonce((n) => n + 1)).then((fn) => {
+      unlisten = fn;
+    });
+    return () => unlisten?.();
+  }, []);
+
+  const handleReplayTour = useCallback(() => {
+    resetAllWindowTours();
+    void broadcastReplayTour();
   }, []);
 
   const allTags = useMemo(() => {
@@ -499,7 +534,15 @@ export function NotesWindow() {
         </div>
       )}
 
-      <div className="notes-list scroller">
+      <div
+        className="notes-list scroller"
+        onDoubleClick={(e) => {
+          if ((e.target as HTMLElement).closest(".note-card, button, input, textarea, a")) {
+            return;
+          }
+          handleCreateNote();
+        }}
+      >
         {filteredNotes.length === 0 ? (
           <div className="todo-empty">
             {hasFilter
@@ -607,7 +650,14 @@ export function NotesWindow() {
   const renderNoteEditor = () => {
     if (!activeNote) {
       return (
-        <section className="note-editor note-editor-empty" aria-label="编辑便签">
+        <section
+          className="note-editor note-editor-empty"
+          aria-label="编辑便签"
+          onDoubleClick={(e) => {
+            if ((e.target as HTMLElement).closest("button")) return;
+            handleCreateNote();
+          }}
+        >
           <div className="todo-empty" style={{ marginBottom: 10 }}>
             选择左侧一篇记事，或新建一篇开始记录
           </div>
@@ -699,6 +749,7 @@ export function NotesWindow() {
         </div>
 
         <AutoGrowTitle
+          key={activeNote.id}
           className="note-title-input"
           value={activeNote.title}
           placeholder="输入标题…"
@@ -863,6 +914,7 @@ export function NotesWindow() {
             </button>
             <button
               type="button"
+              data-tour="notes-expand-btn"
               className={`icon-btn ${notesExpanded ? "is-active" : ""}`}
               title={notesExpanded ? "收起为单栏便签列表" : "展开双栏记事本（左列表 + 右编辑）"}
               aria-label="切换双栏记事本模式"
@@ -957,6 +1009,14 @@ export function NotesWindow() {
           onExportBackup={exportBackup}
           onImportBackup={importBackup}
           onResetPositions={resetPositions}
+          onReplayTour={handleReplayTour}
+        />
+
+        <FeatureTour
+          windowKey="notes"
+          steps={NOTES_TOUR_STEPS}
+          ready={!loading && !settingsOpen}
+          replayNonce={tourReplayNonce}
         />
 
         <UndoToast

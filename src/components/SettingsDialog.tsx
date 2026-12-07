@@ -6,6 +6,7 @@ import {
   FolderOpen,
   RefreshCw,
   RotateCcw,
+  Sparkles,
   Upload,
   X,
 } from "lucide-react";
@@ -43,6 +44,7 @@ interface SettingsDialogProps {
   onExportBackup: (path: string) => Promise<void>;
   onImportBackup: (path: string) => Promise<void>;
   onResetPositions: () => Promise<void>;
+  onReplayTour?: () => void;
 }
 
 export function SettingsDialog({
@@ -62,6 +64,7 @@ export function SettingsDialog({
   onExportBackup,
   onImportBackup,
   onResetPositions,
+  onReplayTour,
 }: SettingsDialogProps) {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const titleId = useId();
@@ -488,6 +491,19 @@ export function SettingsDialog({
                 />
                 {checkingUpdate ? "正在检查…" : "检查更新"}
               </button>
+              {onReplayTour && (
+                <button
+                  type="button"
+                  className="btn-secondary"
+                  onClick={() => {
+                    dialogRef.current?.close();
+                    onReplayTour();
+                  }}
+                >
+                  <Sparkles size={13} style={{ verticalAlign: "-2px", marginRight: 5 }} />
+                  重看功能引导
+                </button>
+              )}
               {updateHint && <span className="update-hint-text">{updateHint}</span>}
             </div>
           )}

@@ -21,7 +21,12 @@ import {
   Unlock,
   X,
 } from "lucide-react";
-import { openExternalUrl, startWindowDragging } from "../api/bridge";
+import {
+  broadcastReplayTour,
+  openExternalUrl,
+  startWindowDragging,
+  subscribeReplayTour,
+} from "../api/bridge";
 import { useBbnoteStore } from "../hooks/useBbnoteStore";
 import { useUndoToast } from "../hooks/useUndoToast";
 import {
@@ -43,6 +48,7 @@ import {
   type WeekRowData,
 } from "../utils/calendar";
 import { addDaysToKey, generateId, getCountdownBadge, toDateKey } from "../utils/date";
+import { parseQuickDate } from "../utils/quickDate";
 import {
   computeNextRecurringReminderAt,
   formatRecurrenceSummary,
@@ -57,6 +63,11 @@ import { EventDialog, todoToDraft, type EventDraft } from "./EventDialog";
 import { SettingsDialog } from "./SettingsDialog";
 import { RoofSnowBank, SnowOverlay } from "./SnowOverlay";
 import { TopResizeHandles } from "./TopResizeHandles";
+import {
+  FeatureTour,
+  resetAllWindowTours,
+  type TourStep,
+} from "./FeatureTour";
 import { UndoToast } from "./UndoToast";
 import { AutoGrowTitle } from "./AutoGrowTitle";
 import { DayOverflowPopover } from "./DayOverflowPopover";
@@ -73,8 +84,24 @@ interface ActiveDragState {
   todoId: string;
   title: string;
   color: string;
+  pinned: boolean;
+  fromCalendarBar: boolean;
   x: number;
   y: number;
+  cardLeft: number;
+  cardWidth: number;
+  cardHeight: number;
+  offsetX: number;
+  offsetY: number;
+  isOutsideList: boolean;
+}
+
+interface ReorderPreview {
+  draggedId: string;
+  groupIds: string[];
+  fromIdx: number;
+  toIdx: number;
+  shiftPx: number;
 }
 
 function findDateKeyAtPoint(clientX: number, clientY: number): string | null {
@@ -88,8 +115,36 @@ function findDateKeyAtPoint(clientX: number, clientY: number): string | null {
   return null;
 }
 
+const TODO_TOUR_STEPS: TourStep[] = [
+  {
+    id: "quick-date",
+    targetSelector: "[data-tour='todo-add']",
+    title: "输入时间自动排期",
+    description:
+      "新增待办时直接输入「明天 15:00 交周报」或「下周五 体检」，回车自动排进日历并设好提醒，同时保留完整原标题。",
+    placement: "bottom",
+  },
+  {
+    id: "drag-reorder",
+    targetSelector: "[data-tour='todo-list']",
+    title: "冰块滑块上下排优先级",
+    description:
+      "按住任意待办上下拖动，周围条目会顺滑让位调整优先级；横向拖到右侧日历格依然可以直接排期。",
+    placement: "right",
+  },
+  {
+    id: "widgets-entry",
+    targetSelector: "[data-tour='header-widgets'], [data-tour='settings-btn']",
+    title: "便签小记事本 & 倒数日 & 雪顶",
+    description:
+      "这里可随时开关全新「双栏小记事本」与带「倒数日」的时钟天气小窗；偏好设置里可一键开关冬日飘雪氛围。",
+    placement: "bottom",
+  },
+];
+
 export function TodoCalendarWindow() {
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [tourReplayNonce, setTourReplayNonce] = useState(0);
   const openSettingsCb = useCallback(() => setSettingsOpen(true), []);
 
   const {
@@ -129,6 +184,7 @@ export function TodoCalendarWindow() {
   const [completingIds, setCompletingIds] = useState<Record<string, boolean>>({});
   const completingTimersRef = useRef<Record<string, number>>({});
   const [newTitle, setNewTitle] = useState("");
+  const [dismissedQuickMatch, setDismissedQuickMatch] = useState<string | null>(null);
   const [expandedTodoId, setExpandedTodoId] = useState<string | null>(null);
   const [todoSidebarHidden, setTodoSidebarHidden] = useState(false);
   const [todoPaneWidth, setTodoPaneWidth] = useState<number>(() => {
@@ -142,6 +198,7 @@ export function TodoCalendarWindow() {
   });
   const [isResizingPane, setIsResizingPane] = useState(false);
   const bodyRef = useRef<HTMLDivElement>(null);
+  const todoListRef = useRef<HTMLDivElement>(null);
 
   // Midnight-aware current date key so countdown pills and Today highlight stay fresh overnight
   const [todayKey, setTodayKey] = useState(() => toDateKey(new Date()));
@@ -159,9 +216,23 @@ export function TodoCalendarWindow() {
     return () => window.clearInterval(timer);
   }, []);
 
+  useEffect(() => {
+    let unlisten: (() => void) | undefined;
+    void subscribeReplayTour(() => setTourReplayNonce((n) => n + 1)).then((fn) => {
+      unlisten = fn;
+    });
+    return () => unlisten?.();
+  }, []);
+
+  const handleReplayTour = useCallback(() => {
+    resetAllWindowTours();
+    void broadcastReplayTour();
+  }, []);
+
   // Custom Pointer-Event Drag & Drop state (immune to WebView2/Tauri HTML5 DnD blocks)
   const [activeDrag, setActiveDrag] = useState<ActiveDragState | null>(null);
   const [dropDateKey, setDropDateKey] = useState<string | null>(null);
+  const [reorderPreview, setReorderPreview] = useState<ReorderPreview | null>(null);
   const suppressNextBarClickRef = useRef(false);
 
   // Event Dialog & Month +N Overflow Popover state
@@ -323,11 +394,30 @@ export function TodoCalendarWindow() {
     return [...list].sort((a, b) => {
       if (activeTab === "todo") {
         if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
+        const aOrd = a.sortOrder;
+        const bOrd = b.sortOrder;
+        if (aOrd !== undefined && bOrd !== undefined && aOrd !== bOrd) {
+          return aOrd - bOrd;
+        }
+        if (aOrd !== undefined && bOrd === undefined) return -1;
+        if (aOrd === undefined && bOrd !== undefined) return 1;
         return b.createdAt.localeCompare(a.createdAt);
       }
       return (b.completedAt || b.updatedAt).localeCompare(a.completedAt || a.updatedAt);
     });
   }, [data, activeTab, categoryFilter, isInTodayFocus]);
+
+  const rawQuickDate = useMemo(() => parseQuickDate(newTitle), [newTitle]);
+  const quickDateMatch =
+    rawQuickDate && rawQuickDate.matchedText !== dismissedQuickMatch
+      ? rawQuickDate
+      : null;
+
+  useEffect(() => {
+    if (!newTitle.trim() && dismissedQuickMatch !== null) {
+      setDismissedQuickMatch(null);
+    }
+  }, [newTitle, dismissedQuickMatch]);
 
   const calendarWeeks: WeekRowData[] = useMemo(() => {
     if (!data || !calendarExpanded || calView === "day") return [];
@@ -468,24 +558,158 @@ export function TodoCalendarWindow() {
     [todoPaneWidth, todoSidebarHidden]
   );
 
+  const reorderTodoItem = useCallback(
+    (draggedId: string, targetId: string, position: "before" | "after") => {
+      if (draggedId === targetId) return;
+      updateData((prev) => {
+        const dragged = prev.todos.find((t) => t.id === draggedId);
+        const target = prev.todos.find((t) => t.id === targetId);
+        if (!dragged || !target || dragged.pinned !== target.pinned) return prev;
+
+        const group = prev.todos
+          .filter((t) => !t.done && !t.calendarOnly && t.pinned === dragged.pinned)
+          .sort((a, b) => {
+            const aOrd = a.sortOrder;
+            const bOrd = b.sortOrder;
+            if (aOrd !== undefined && bOrd !== undefined && aOrd !== bOrd) {
+              return aOrd - bOrd;
+            }
+            if (aOrd !== undefined && bOrd === undefined) return -1;
+            if (aOrd === undefined && bOrd !== undefined) return 1;
+            return b.createdAt.localeCompare(a.createdAt);
+          });
+
+        const withoutDragged = group.filter((t) => t.id !== draggedId);
+        const targetIdx = withoutDragged.findIndex((t) => t.id === targetId);
+        if (targetIdx < 0) return prev;
+        const insertAt = position === "before" ? targetIdx : targetIdx + 1;
+        withoutDragged.splice(insertAt, 0, dragged);
+
+        const orderMap = new Map<string, number>();
+        withoutDragged.forEach((t, idx) => {
+          orderMap.set(t.id, (idx + 1) * 100);
+        });
+
+        const nowIso = new Date().toISOString();
+        return {
+          ...prev,
+          todos: prev.todos.map((t) => {
+            const nextOrd = orderMap.get(t.id);
+            if (nextOrd === undefined) return t;
+            return t.id === draggedId
+              ? { ...t, sortOrder: nextOrd, updatedAt: nowIso }
+              : { ...t, sortOrder: nextOrd };
+          }),
+        };
+      });
+    },
+    [updateData]
+  );
+
   const beginPointerDrag = useCallback(
     (
       item: TodoItem,
       startEvent: React.PointerEvent,
       thresholdPx: number,
-      _fromCalendarBar: boolean,
+      fromCalendarBar: boolean,
       fromOccurrenceDate?: string
     ) => {
-      if (startEvent.button !== 0 || !calendarExpanded) return;
+      if (startEvent.button !== 0) return;
+      if (fromCalendarBar && !calendarExpanded) return;
       const startX = startEvent.clientX;
       const startY = startEvent.clientY;
+      const sourceRowEl = !fromCalendarBar
+        ? ((startEvent.currentTarget as HTMLElement).closest("[data-todo-id]") as HTMLElement | null)
+        : null;
       let started = false;
+      let cardLeft = startX - 80;
+      let cardWidth = 220;
+      let cardHeight = 36;
+      let offsetX = 80;
+      let offsetY = 18;
+      let listScrollTop0 = 0;
+      let listRightEdge = Number.POSITIVE_INFINITY;
+      let groupMetrics: Array<{ id: string; top: number; height: number; midY: number }> = [];
+      let fromIdx = -1;
+      let shiftPx = 38;
+      let latestToIdx = -1;
+
       const pillColor =
         item.color ||
         (item.pinned
           ? "#F59E0B"
           : EVENT_COLORS[Math.abs(item.id.charCodeAt(item.id.length - 1)) % EVENT_COLORS.length]
               .value);
+
+      const snapshotReorderMetrics = () => {
+        if (fromCalendarBar || !todoListRef.current) return;
+        listScrollTop0 = todoListRef.current.scrollTop;
+        listRightEdge = todoListRef.current.getBoundingClientRect().right;
+        const pinnedFlag = item.pinned ? "1" : "0";
+        const rows = Array.from(
+          todoListRef.current.querySelectorAll<HTMLElement>(
+            `.todo-row[data-todo-id][data-todo-pinned="${pinnedFlag}"]`
+          )
+        );
+        groupMetrics = rows.map((el) => {
+          const r = el.getBoundingClientRect();
+          return {
+            id: el.dataset.todoId || "",
+            top: r.top,
+            height: r.height,
+            midY: r.top + r.height / 2,
+          };
+        });
+        fromIdx = groupMetrics.findIndex((m) => m.id === item.id);
+        latestToIdx = fromIdx;
+
+        const grabbedRect = sourceRowEl?.getBoundingClientRect();
+        if (grabbedRect) {
+          cardLeft = grabbedRect.left;
+          cardWidth = grabbedRect.width;
+          cardHeight = grabbedRect.height;
+          offsetX = startX - grabbedRect.left;
+          offsetY = startY - grabbedRect.top;
+          shiftPx = grabbedRect.height + 2;
+        }
+        if (fromIdx >= 0 && groupMetrics.length > 1) {
+          const neighbor =
+            fromIdx + 1 < groupMetrics.length
+              ? groupMetrics[fromIdx + 1]
+              : groupMetrics[fromIdx - 1];
+          const delta = Math.abs(neighbor.top - groupMetrics[fromIdx].top);
+          if (delta >= 20 && delta <= 140) {
+            shiftPx = delta;
+          }
+        }
+      };
+
+      const computeTargetIndex = (clientY: number): number => {
+        if (fromIdx < 0 || groupMetrics.length <= 1) return fromIdx;
+        const scrollDelta = todoListRef.current
+          ? todoListRef.current.scrollTop - listScrollTop0
+          : 0;
+        const dragCenterY = clientY + scrollDelta - offsetY + cardHeight / 2;
+        let nextTo = fromIdx;
+        if (dragCenterY < groupMetrics[fromIdx].midY) {
+          for (let i = fromIdx - 1; i >= 0; i--) {
+            if (dragCenterY < groupMetrics[i].midY) {
+              nextTo = i;
+            } else {
+              break;
+            }
+          }
+        } else {
+          for (let i = fromIdx + 1; i < groupMetrics.length; i++) {
+            if (dragCenterY > groupMetrics[i].midY) {
+              nextTo = i;
+            } else {
+              break;
+            }
+          }
+        }
+        return nextTo;
+      };
 
       const cleanup = () => {
         window.removeEventListener("pointermove", onMove);
@@ -495,6 +719,7 @@ export function TodoCalendarWindow() {
         document.body.classList.remove("is-bbnote-dragging");
         setActiveDrag(null);
         setDropDateKey(null);
+        setReorderPreview(null);
       };
 
       const onMove = (ev: PointerEvent) => {
@@ -503,25 +728,69 @@ export function TodoCalendarWindow() {
         if (!started) {
           if (Math.hypot(dx, dy) < thresholdPx) return;
           started = true;
+          snapshotReorderMetrics();
           suppressNextBarClickRef.current = true;
           document.body.classList.add("is-bbnote-dragging");
         }
+        const hitDate = calendarExpanded ? findDateKeyAtPoint(ev.clientX, ev.clientY) : null;
+        const isOutsideList =
+          fromCalendarBar || Boolean(hitDate) || ev.clientX > listRightEdge + 18;
         setActiveDrag({
           todoId: item.id,
           title: item.title,
           color: pillColor,
+          pinned: item.pinned,
+          fromCalendarBar,
           x: ev.clientX,
           y: ev.clientY,
+          cardLeft,
+          cardWidth,
+          cardHeight,
+          offsetX,
+          offsetY,
+          isOutsideList,
         });
-        const hitDate = findDateKeyAtPoint(ev.clientX, ev.clientY);
-        setDropDateKey(hitDate);
+        if (hitDate) {
+          setDropDateKey(hitDate);
+          latestToIdx = fromIdx;
+          setReorderPreview(null);
+        } else if (!isOutsideList && fromIdx >= 0 && groupMetrics.length > 1) {
+          setDropDateKey(null);
+          const nextTo = computeTargetIndex(ev.clientY);
+          latestToIdx = nextTo;
+          setReorderPreview({
+            draggedId: item.id,
+            groupIds: groupMetrics.map((m) => m.id),
+            fromIdx,
+            toIdx: nextTo,
+            shiftPx,
+          });
+        } else {
+          setDropDateKey(null);
+          latestToIdx = fromIdx;
+          setReorderPreview(null);
+        }
       };
 
       const onUp = (ev: PointerEvent) => {
         if (started) {
-          const hitDate = findDateKeyAtPoint(ev.clientX, ev.clientY);
+          const hitDate = calendarExpanded ? findDateKeyAtPoint(ev.clientX, ev.clientY) : null;
           if (hitDate) {
             scheduleTodoOnDate(item.id, hitDate, fromOccurrenceDate);
+          } else if (
+            !fromCalendarBar &&
+            fromIdx >= 0 &&
+            latestToIdx >= 0 &&
+            latestToIdx !== fromIdx
+          ) {
+            const targetId = groupMetrics[latestToIdx]?.id;
+            if (targetId) {
+              reorderTodoItem(
+                item.id,
+                targetId,
+                latestToIdx < fromIdx ? "before" : "after"
+              );
+            }
           }
           setTimeout(() => {
             suppressNextBarClickRef.current = false;
@@ -547,7 +816,7 @@ export function TodoCalendarWindow() {
       window.addEventListener("pointercancel", onCancel);
       window.addEventListener("keydown", onKeyDown);
     },
-    [calendarExpanded, scheduleTodoOnDate]
+    [calendarExpanded, reorderTodoItem, scheduleTodoOnDate]
   );
 
   const submitNewTodo = () => {
@@ -559,24 +828,40 @@ export function TodoCalendarWindow() {
       : undefined;
     const shouldDefaultToday =
       categoryFilter === "today" || categoryFilter === "scheduled";
-    const created: TodoItem = {
-      id: generateId("todo"),
-      title,
-      done: false,
-      pinned: categoryFilter === "important",
-      createdAt: now,
-      updatedAt: now,
-      startDate: shouldDefaultToday ? todayKey : undefined,
-      endDate: shouldDefaultToday ? todayKey : undefined,
-      reminderFired: false,
-      calendarOnly: false,
-      categoryId: activeCatId,
-    };
-    updateData((prev) => ({
-      ...prev,
-      todos: [created, ...prev.todos],
-    }));
+    const isPinnedNew = categoryFilter === "important";
+    const resolvedStart = quickDateMatch?.startDate ?? (shouldDefaultToday ? todayKey : undefined);
+    const resolvedReminder = quickDateMatch?.reminderAt;
+
+    updateData((prev) => {
+      const groupOrders = prev.todos
+        .filter((t) => !t.done && !t.calendarOnly && t.pinned === isPinnedNew)
+        .map((t) => t.sortOrder)
+        .filter((v): v is number => typeof v === "number");
+      const nextSortOrder =
+        groupOrders.length > 0 ? Math.min(...groupOrders) - 10 : undefined;
+
+      const created: TodoItem = {
+        id: generateId("todo"),
+        title,
+        done: false,
+        pinned: isPinnedNew,
+        createdAt: now,
+        updatedAt: now,
+        startDate: resolvedStart,
+        endDate: resolvedStart,
+        reminderAt: resolvedReminder,
+        reminderFired: false,
+        calendarOnly: false,
+        categoryId: activeCatId,
+        sortOrder: nextSortOrder,
+      };
+      return {
+        ...prev,
+        todos: [created, ...prev.todos],
+      };
+    });
     setNewTitle("");
+    setDismissedQuickMatch(null);
     setActiveTab("todo");
   };
 
@@ -1248,26 +1533,28 @@ export function TodoCalendarWindow() {
                   >
                     <CalendarDays size={15} />
                   </button>
-                  <button
-                    type="button"
-                    className={`icon-btn ${notesVisible ? "is-active" : ""}`}
-                    title={notesVisible ? "关闭便签窗口" : "打开便签窗口"}
-                    aria-label={notesVisible ? "关闭便签窗口" : "打开便签窗口"}
-                    aria-pressed={notesVisible}
-                    onClick={() => toggleWindowVisible("notes", !notesVisible)}
-                  >
-                    <StickyNote size={14} />
-                  </button>
-                  <button
-                    type="button"
-                    className={`icon-btn ${weatherVisible ? "is-active" : ""}`}
-                    title={weatherVisible ? "关闭时钟与天气窗口" : "打开时钟与天气窗口"}
-                    aria-label={weatherVisible ? "关闭时钟与天气窗口" : "打开时钟与天气窗口"}
-                    aria-pressed={weatherVisible}
-                    onClick={() => toggleWindowVisible("weather-clock", !weatherVisible)}
-                  >
-                    <CloudSun size={14} />
-                  </button>
+                  <span className="header-widgets-pair" data-tour="header-widgets">
+                    <button
+                      type="button"
+                      className={`icon-btn ${notesVisible ? "is-active" : ""}`}
+                      title={notesVisible ? "关闭便签窗口" : "打开便签窗口"}
+                      aria-label={notesVisible ? "关闭便签窗口" : "打开便签窗口"}
+                      aria-pressed={notesVisible}
+                      onClick={() => toggleWindowVisible("notes", !notesVisible)}
+                    >
+                      <StickyNote size={14} />
+                    </button>
+                    <button
+                      type="button"
+                      className={`icon-btn ${weatherVisible ? "is-active" : ""}`}
+                      title={weatherVisible ? "关闭时钟与天气窗口" : "打开时钟与天气窗口"}
+                      aria-label={weatherVisible ? "关闭时钟与天气窗口" : "打开时钟与天气窗口"}
+                      aria-pressed={weatherVisible}
+                      onClick={() => toggleWindowVisible("weather-clock", !weatherVisible)}
+                    >
+                      <CloudSun size={14} />
+                    </button>
+                  </span>
                   <button
                     type="button"
                     className={`icon-btn ${alwaysOnTop ? "is-active" : ""}`}
@@ -1288,6 +1575,7 @@ export function TodoCalendarWindow() {
                   </button>
                   <button
                     type="button"
+                    data-tour="settings-btn"
                     className="icon-btn"
                     title="偏好设置"
                     aria-label="打开设置"
@@ -1302,14 +1590,14 @@ export function TodoCalendarWindow() {
 
           {/* Quick Add Input */}
           {activeTab === "todo" && (
-            <form className="todo-add-form" onSubmit={handleAddTodo}>
+            <form className="todo-add-form" data-tour="todo-add" onSubmit={handleAddTodo}>
               <AutoGrowTitle
                 ref={addInputRef}
                 className="todo-add-input"
                 value={newTitle}
                 placeholder={
                   categoryFilter === "all"
-                    ? "快速添加 Todo，按 Enter 录入…"
+                    ? "快速添加 Todo（支持“明天 15:00”自动排期）…"
                     : `添加到「${activeFilterLabel}」，按 Enter…`
                 }
                 onChangeValue={setNewTitle}
@@ -1318,8 +1606,46 @@ export function TodoCalendarWindow() {
             </form>
           )}
 
+          {activeTab === "todo" && quickDateMatch && (
+            <div className="quick-date-preview-row">
+              <span className="quick-date-pill">
+                <Calendar size={11} />
+                <span>自动排期：{quickDateMatch.label}</span>
+                {quickDateMatch.reminderAt && <Bell size={10} />}
+                <button
+                  type="button"
+                  className="quick-date-dismiss"
+                  title="忽略本次时间识别，仅存为普通待办"
+                  aria-label="取消本次自动排期"
+                  onClick={() => setDismissedQuickMatch(quickDateMatch.matchedText)}
+                >
+                  <X size={10} />
+                </button>
+              </span>
+            </div>
+          )}
+
           {/* Todo Rows (Microsoft To Do style: left circle check + right star) */}
-          <div className="todo-list scroller">
+          <div
+            ref={todoListRef}
+            data-tour="todo-list"
+            className={`todo-list scroller ${reorderPreview ? "is-reordering" : ""}`}
+            onDoubleClick={(e) => {
+              if (activeTab !== "todo") return;
+              if (
+                (e.target as HTMLElement).closest(
+                  ".todo-row, button, input, textarea, select, a"
+                )
+              ) {
+                return;
+              }
+              if (expandedTodoId) {
+                flushPendingSave();
+                setExpandedTodoId(null);
+              }
+              addInputRef.current?.focus();
+            }}
+          >
             {todoList.length === 0 ? (
               <div className="todo-empty">
                 {activeTab === "todo"
@@ -1361,14 +1687,39 @@ export function TodoCalendarWindow() {
                   ? extractUrls(`${item.title}\n${item.content || ""}`)
                   : [];
 
+                let reorderShiftY = 0;
+                const isReorderSlot = Boolean(
+                  reorderPreview && reorderPreview.draggedId === item.id
+                );
+                if (reorderPreview) {
+                  const idx = reorderPreview.groupIds.indexOf(item.id);
+                  if (idx >= 0) {
+                    const { fromIdx: fIdx, toIdx: tIdx, shiftPx: sPx } = reorderPreview;
+                    if (idx === fIdx) {
+                      reorderShiftY = (tIdx - fIdx) * sPx;
+                    } else if (fIdx < tIdx && idx > fIdx && idx <= tIdx) {
+                      reorderShiftY = -sPx;
+                    } else if (fIdx > tIdx && idx >= tIdx && idx < fIdx) {
+                      reorderShiftY = sPx;
+                    }
+                  }
+                }
+
                 return (
                   <div
                     key={item.id}
+                    data-todo-id={item.id}
+                    data-todo-pinned={item.pinned ? "1" : "0"}
                     className={`todo-row ${item.done ? "is-done" : ""} ${
                       isCompleting ? "is-completing" : ""
                     } ${isDraggingThis ? "is-dragging" : ""} ${
-                      isExpanded ? "is-expanded" : ""
-                    }`}
+                      isReorderSlot ? "is-reorder-slot" : ""
+                    } ${isExpanded ? "is-expanded" : ""}`}
+                    style={
+                      reorderShiftY !== 0
+                        ? { transform: `translate3d(0, ${reorderShiftY}px, 0)` }
+                        : undefined
+                    }
                   >
                     <button
                       type="button"
@@ -1395,7 +1746,7 @@ export function TodoCalendarWindow() {
                     <div
                       className="todo-content"
                       onPointerDown={(e) => {
-                        if (!item.done && !isExpanded && calendarExpanded) {
+                        if (!item.done && !isExpanded) {
                           beginPointerDrag(item, e, 8, false);
                         }
                       }}
@@ -1642,7 +1993,7 @@ export function TodoCalendarWindow() {
           </div>
 
           {calendarExpanded && activeTab === "todo" && (
-            <div className="todo-drag-hint">点左侧圆圈完成 · 单击填内容 · 拖动条目到日历排程</div>
+            <div className="todo-drag-hint">点圆圈完成 · 上下拖排序 · 拖到日历排程</div>
           )}
         </section>
 
@@ -1796,26 +2147,28 @@ export function TodoCalendarWindow() {
                 >
                   <PanelRightClose size={15} />
                 </button>
-                <button
-                  type="button"
-                  className={`icon-btn ${notesVisible ? "is-active" : ""}`}
-                  title={notesVisible ? "关闭便签窗口" : "打开便签窗口"}
-                  aria-label={notesVisible ? "关闭便签窗口" : "打开便签窗口"}
-                  aria-pressed={notesVisible}
-                  onClick={() => toggleWindowVisible("notes", !notesVisible)}
-                >
-                  <StickyNote size={14} />
-                </button>
-                <button
-                  type="button"
-                  className={`icon-btn ${weatherVisible ? "is-active" : ""}`}
-                  title={weatherVisible ? "关闭时钟与天气窗口" : "打开时钟与天气窗口"}
-                  aria-label={weatherVisible ? "关闭时钟与天气窗口" : "打开时钟与天气窗口"}
-                  aria-pressed={weatherVisible}
-                  onClick={() => toggleWindowVisible("weather-clock", !weatherVisible)}
-                >
-                  <CloudSun size={14} />
-                </button>
+                <span className="header-widgets-pair" data-tour="header-widgets">
+                  <button
+                    type="button"
+                    className={`icon-btn ${notesVisible ? "is-active" : ""}`}
+                    title={notesVisible ? "关闭便签窗口" : "打开便签窗口"}
+                    aria-label={notesVisible ? "关闭便签窗口" : "打开便签窗口"}
+                    aria-pressed={notesVisible}
+                    onClick={() => toggleWindowVisible("notes", !notesVisible)}
+                  >
+                    <StickyNote size={14} />
+                  </button>
+                  <button
+                    type="button"
+                    className={`icon-btn ${weatherVisible ? "is-active" : ""}`}
+                    title={weatherVisible ? "关闭时钟与天气窗口" : "打开时钟与天气窗口"}
+                    aria-label={weatherVisible ? "关闭时钟与天气窗口" : "打开时钟与天气窗口"}
+                    aria-pressed={weatherVisible}
+                    onClick={() => toggleWindowVisible("weather-clock", !weatherVisible)}
+                  >
+                    <CloudSun size={14} />
+                  </button>
+                </span>
                 <button
                   type="button"
                   className={`icon-btn ${alwaysOnTop ? "is-active" : ""}`}
@@ -2169,24 +2522,48 @@ export function TodoCalendarWindow() {
         )}
       </div>
 
-      {/* Floating drag ghost pill */}
-      {activeDrag && (
-        <div
-          className="drag-ghost-pill"
-          style={{
-            left: activeDrag.x + 12,
-            top: activeDrag.y - 14,
-          }}
-        >
-          <span
-            className="todo-dot"
-            style={{ backgroundColor: activeDrag.color, flexShrink: 0 }}
-          />
-          <span style={{ overflow: "hidden", textOverflow: "ellipsis" }}>
-            {activeDrag.title}
-          </span>
-        </div>
-      )}
+      {/* Floating drag ghost: lifted glass slider card in Todo reorder mode, compact pill over Calendar */}
+      {activeDrag &&
+        (!activeDrag.isOutsideList ? (
+          <div
+            className="todo-drag-slider"
+            style={{
+              left:
+                activeDrag.cardLeft +
+                Math.max(-14, Math.min(14, activeDrag.x - (activeDrag.cardLeft + activeDrag.offsetX))),
+              top: activeDrag.y - activeDrag.offsetY,
+              width: activeDrag.cardWidth,
+              minHeight: activeDrag.cardHeight,
+            }}
+          >
+            <span className="todo-drag-slider-circle" />
+            <span className="todo-drag-slider-title">{activeDrag.title}</span>
+            {activeDrag.pinned && (
+              <Star
+                size={13}
+                className="todo-drag-slider-star"
+                fill="currentColor"
+                strokeWidth={2}
+              />
+            )}
+          </div>
+        ) : (
+          <div
+            className="drag-ghost-pill"
+            style={{
+              left: activeDrag.x + 12,
+              top: activeDrag.y - 14,
+            }}
+          >
+            <span
+              className="todo-dot"
+              style={{ backgroundColor: activeDrag.color, flexShrink: 0 }}
+            />
+            <span style={{ overflow: "hidden", textOverflow: "ellipsis" }}>
+              {activeDrag.title}
+            </span>
+          </div>
+        ))}
 
       {/* Inline Month-view +N Day Overflow Popover */}
       <DayOverflowPopover
@@ -2243,6 +2620,14 @@ export function TodoCalendarWindow() {
         onExportBackup={exportBackup}
         onImportBackup={importBackup}
         onResetPositions={resetPositions}
+        onReplayTour={handleReplayTour}
+      />
+
+      <FeatureTour
+        windowKey="todo"
+        steps={TODO_TOUR_STEPS}
+        ready={!loading && !settingsOpen && !eventDialogOpen && !drawerOpen}
+        replayNonce={tourReplayNonce}
       />
 
       <UndoToast

@@ -31,7 +31,10 @@ const FONT_SCALE_MAP: Record<FontSizeOption, string> = {
 function applyThemeTokens(opacity: number, fontSize: FontSizeOption) {
   const root = document.documentElement;
   const clamped = Math.max(0, Math.min(0.95, opacity));
+  // Smooth linear mapping across full 0%..95% range (no flat dead zone)
+  const overlayOpacity = 0.56 + (clamped / 0.95) * 0.28;
   root.style.setProperty("--bg-opacity", clamped.toFixed(2));
+  root.style.setProperty("--overlay-opacity", overlayOpacity.toFixed(2));
   root.style.setProperty("--border-opacity", Math.max(0.08, clamped * 0.22).toFixed(2));
   root.style.setProperty("--base-font-size", FONT_SCALE_MAP[fontSize] || "13.5px");
 }
@@ -86,6 +89,26 @@ function createMockBootstrap(): BootstrapPayload {
       categories: [
         { id: "cat-work", name: "工作", color: "#38BDF8" },
         { id: "cat-life", name: "生活", color: "#4ADE80" },
+      ],
+      countdowns: [
+        {
+          id: "cd-mock-1",
+          title: "元旦假期",
+          targetDate: "2027-01-01",
+          mode: "countdown",
+          repeat: "yearly",
+          color: "#38BDF8",
+          pinned: true,
+        },
+        {
+          id: "cd-mock-2",
+          title: "发薪日",
+          targetDate: "2026-12-15",
+          mode: "countdown",
+          repeat: "monthly",
+          color: "#FBBF24",
+          pinned: false,
+        },
       ],
       settings: {
         opacity: 0.66,

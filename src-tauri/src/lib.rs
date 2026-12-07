@@ -1270,6 +1270,7 @@ mod tests {
             completed_dates: Vec::new(),
             excluded_dates: Vec::new(),
             category_id: None,
+            sort_order: None,
         }
     }
 

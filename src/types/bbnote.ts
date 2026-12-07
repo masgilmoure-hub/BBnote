@@ -39,6 +39,20 @@ export interface TodoItem {
   completedDates?: string[];
   excludedDates?: string[];
   categoryId?: string;
+  sortOrder?: number;
+}
+
+export type CountdownMode = "countdown" | "countup";
+export type CountdownRepeat = "none" | "monthly" | "yearly" | "lunar_yearly";
+
+export interface CountdownItem {
+  id: string;
+  title: string;
+  targetDate: string; // "YYYY-MM-DD"
+  mode: CountdownMode;
+  repeat: CountdownRepeat;
+  color?: string;
+  pinned?: boolean;
 }
 
 export interface NoteItem {
@@ -88,6 +102,7 @@ export interface BbnoteData {
   todos: TodoItem[];
   notes: NoteItem[];
   categories?: TodoCategory[];
+  countdowns?: CountdownItem[];
   settings: AppSettings;
 }
 

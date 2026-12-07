@@ -445,6 +445,7 @@ mod tests {
                         completed_dates: Vec::new(),
                         excluded_dates: Vec::new(),
                         category_id: None,
+                        sort_order: None,
                     });
                     m.save_data(d).unwrap();
                 }
@@ -547,6 +548,8 @@ mod tests {
         assert_eq!(parsed_legacy.categories[0].name, "工作");
         assert_eq!(parsed_legacy.categories[1].name, "生活");
         assert_eq!(parsed_legacy.todos[0].category_id, None);
+        assert_eq!(parsed_legacy.todos[0].sort_order, None);
+        assert!(parsed_legacy.countdowns.is_empty());
 
         // Explicit empty `categories: []` is preserved (user deleted all custom categories)
         let empty_cat_json = r#"{
@@ -621,5 +624,20 @@ mod tests {
             Some("<p><mark>重点</mark><strong>内容</strong></p>")
         );
         assert_eq!(parsed_rich.color.as_deref(), Some("#38BDF8"));
+
+        // CountdownItem defaults and round-trip compatibility
+        let countdown_json = r##"{
+          "id": "cd-1",
+          "title": "发薪日",
+          "targetDate": "2026-12-15",
+          "repeat": "monthly",
+          "color": "#FBBF24",
+          "pinned": true
+        }"##;
+        let parsed_cd: crate::models::CountdownItem =
+            serde_json::from_str(countdown_json).unwrap();
+        assert_eq!(parsed_cd.mode, "countdown");
+        assert_eq!(parsed_cd.repeat, "monthly");
+        assert!(parsed_cd.pinned);
     }
 }
