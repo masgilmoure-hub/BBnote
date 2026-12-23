@@ -186,6 +186,24 @@ export function TodoCalendarWindow() {
   const [newTitle, setNewTitle] = useState("");
   const [dismissedQuickMatch, setDismissedQuickMatch] = useState<string | null>(null);
   const [expandedTodoId, setExpandedTodoId] = useState<string | null>(null);
+  const [upcomingCollapsed, setUpcomingCollapsed] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem("bbnote.upcomingCollapsed") === "1";
+    } catch {
+      return false;
+    }
+  });
+  const toggleUpcomingCollapsed = useCallback(() => {
+    setUpcomingCollapsed((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem("bbnote.upcomingCollapsed", next ? "1" : "0");
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  }, []);
   const [todoSidebarHidden, setTodoSidebarHidden] = useState(false);
   const [todoPaneWidth, setTodoPaneWidth] = useState<number>(() => {
     try {
@@ -338,13 +356,20 @@ export function TodoCalendarWindow() {
     }
   }, [categoryFilter, categoryMap]);
 
-  const isInTodayFocus = useCallback(
-    (t: TodoItem): boolean => {
-      if (!t.startDate) return false;
-      const occ = t.recurrence ? getActiveOccurrenceDate(t, todayKey) : t.startDate;
-      return Boolean(occ && occ <= todayKey);
+  const getEffectiveScheduleDate = useCallback(
+    (t: TodoItem): string | null => {
+      if (!t.startDate) return null;
+      return t.recurrence ? getActiveOccurrenceDate(t, todayKey) : t.startDate;
     },
     [todayKey]
+  );
+
+  const isInTodayFocus = useCallback(
+    (t: TodoItem): boolean => {
+      const occ = getEffectiveScheduleDate(t);
+      return Boolean(occ && occ <= todayKey);
+    },
+    [getEffectiveScheduleDate, todayKey]
   );
 
   const categoryCounts: CategoryCounts = useMemo(() => {
@@ -406,6 +431,38 @@ export function TodoCalendarWindow() {
       return (b.completedAt || b.updatedAt).localeCompare(a.completedAt || a.updatedAt);
     });
   }, [data, activeTab, categoryFilter, isInTodayFocus]);
+
+  const { currentTodos, upcomingTodos } = useMemo(() => {
+    if (activeTab !== "todo") {
+      return { currentTodos: todoList, upcomingTodos: [] as TodoItem[] };
+    }
+    const current: TodoItem[] = [];
+    const upcomingWithDate: Array<{ item: TodoItem; dateKey: string }> = [];
+    for (const t of todoList) {
+      const effDate = getEffectiveScheduleDate(t);
+      if (effDate && effDate > todayKey) {
+        upcomingWithDate.push({ item: t, dateKey: effDate });
+      } else {
+        current.push(t);
+      }
+    }
+    upcomingWithDate.sort((a, b) => {
+      if (a.item.pinned !== b.item.pinned) return a.item.pinned ? -1 : 1;
+      if (a.dateKey !== b.dateKey) return a.dateKey.localeCompare(b.dateKey);
+      const aOrd = a.item.sortOrder;
+      const bOrd = b.item.sortOrder;
+      if (aOrd !== undefined && bOrd !== undefined && aOrd !== bOrd) {
+        return aOrd - bOrd;
+      }
+      if (aOrd !== undefined && bOrd === undefined) return -1;
+      if (aOrd === undefined && bOrd !== undefined) return 1;
+      return b.item.createdAt.localeCompare(a.item.createdAt);
+    });
+    return {
+      currentTodos: current,
+      upcomingTodos: upcomingWithDate.map((entry) => entry.item),
+    };
+  }, [activeTab, todoList, getEffectiveScheduleDate, todayKey]);
 
   const rawQuickDate = useMemo(() => parseQuickDate(newTitle), [newTitle]);
   const quickDateMatch =
@@ -567,7 +624,11 @@ export function TodoCalendarWindow() {
         if (!dragged || !target || dragged.pinned !== target.pinned) return prev;
 
         const group = prev.todos
-          .filter((t) => !t.done && !t.calendarOnly && t.pinned === dragged.pinned)
+          .filter((t) => {
+            if (t.done || t.calendarOnly || t.pinned !== dragged.pinned) return false;
+            const effDate = getEffectiveScheduleDate(t);
+            return !(effDate && effDate > todayKey);
+          })
           .sort((a, b) => {
             const aOrd = a.sortOrder;
             const bOrd = b.sortOrder;
@@ -603,7 +664,7 @@ export function TodoCalendarWindow() {
         };
       });
     },
-    [updateData]
+    [getEffectiveScheduleDate, todayKey, updateData]
   );
 
   const beginPointerDrag = useCallback(
@@ -612,10 +673,11 @@ export function TodoCalendarWindow() {
       startEvent: React.PointerEvent,
       thresholdPx: number,
       fromCalendarBar: boolean,
-      fromOccurrenceDate?: string
+      fromOccurrenceDate?: string,
+      canReorder = true
     ) => {
       if (startEvent.button !== 0) return;
-      if (fromCalendarBar && !calendarExpanded) return;
+      if ((fromCalendarBar || !canReorder) && !calendarExpanded) return;
       const startX = startEvent.clientX;
       const startY = startEvent.clientY;
       const sourceRowEl = !fromCalendarBar
@@ -642,13 +704,13 @@ export function TodoCalendarWindow() {
               .value);
 
       const snapshotReorderMetrics = () => {
-        if (fromCalendarBar || !todoListRef.current) return;
+        if (fromCalendarBar || !canReorder || !todoListRef.current) return;
         listScrollTop0 = todoListRef.current.scrollTop;
         listRightEdge = todoListRef.current.getBoundingClientRect().right;
         const pinnedFlag = item.pinned ? "1" : "0";
         const rows = Array.from(
           todoListRef.current.querySelectorAll<HTMLElement>(
-            `.todo-row[data-todo-id][data-todo-pinned="${pinnedFlag}"]`
+            `.todo-row[data-todo-id][data-todo-zone="current"][data-todo-pinned="${pinnedFlag}"]`
           )
         );
         groupMetrics = rows.map((el) => {
@@ -734,7 +796,7 @@ export function TodoCalendarWindow() {
         }
         const hitDate = calendarExpanded ? findDateKeyAtPoint(ev.clientX, ev.clientY) : null;
         const isOutsideList =
-          fromCalendarBar || Boolean(hitDate) || ev.clientX > listRightEdge + 18;
+          fromCalendarBar || !canReorder || Boolean(hitDate) || ev.clientX > listRightEdge + 18;
         setActiveDrag({
           todoId: item.id,
           title: item.title,
@@ -863,6 +925,14 @@ export function TodoCalendarWindow() {
     setNewTitle("");
     setDismissedQuickMatch(null);
     setActiveTab("todo");
+    if (resolvedStart && resolvedStart > todayKey && upcomingCollapsed) {
+      setUpcomingCollapsed(false);
+      try {
+        localStorage.setItem("bbnote.upcomingCollapsed", "0");
+      } catch {
+        // ignore storage errors
+      }
+    }
   };
 
   const handleAddTodo = (e: React.FormEvent) => {
@@ -1023,7 +1093,7 @@ export function TodoCalendarWindow() {
       return;
     }
     if (completingIds[item.id]) return;
-    if (expandedTodoId === item.id && !item.recurrence) {
+    if (expandedTodoId === item.id) {
       flushPendingSave();
       setExpandedTodoId(null);
     }
@@ -1428,6 +1498,337 @@ export function TodoCalendarWindow() {
   const weekMaxLanes = Math.max(2, Math.floor((Math.max(30, effectiveGridH - 32) + 4) / 26));
 
   const snowEnabled = data.settings.snowEffect !== false;
+  const hasUpcomingSplit = activeTab === "todo" && upcomingTodos.length > 0;
+
+  const renderTodoRow = (item: TodoItem, zone: "current" | "upcoming" | "done") => {
+    const isRecurring = Boolean(item.recurrence && item.startDate);
+    const activeOccDate = isRecurring
+      ? getActiveOccurrenceDate(item, todayKey)
+      : item.startDate;
+    const spanDays = getEffectiveSpanDays(item);
+    const effectiveEnd =
+      activeOccDate && spanDays > 0 ? addDaysToKey(activeOccDate, spanDays) : activeOccDate;
+    const badge = activeOccDate
+      ? getCountdownBadge(activeOccDate, effectiveEnd || undefined, item.done)
+      : null;
+    const repeatSummary = isRecurring
+      ? formatRecurrenceSummary(item.recurrence, item.startDate)
+      : "";
+    const isExpanded = expandedTodoId === item.id;
+    const isCompleting = Boolean(completingIds[item.id]);
+    const isDraggingThis = activeDrag?.todoId === item.id;
+    const itemCategory = item.categoryId ? categoryMap.get(item.categoryId) : undefined;
+    const showCategoryChip =
+      Boolean(itemCategory) &&
+      (!categoryFilter.startsWith("cat:") || activeTab === "done");
+    const firstContentLine = item.content
+      ?.trim()
+      .split(/\r?\n/)
+      .find((l) => l.trim())
+      ?.trim();
+    const expandedUrls = isExpanded
+      ? extractUrls(`${item.title}\n${item.content || ""}`)
+      : [];
+
+    let reorderShiftY = 0;
+    const isReorderSlot = Boolean(
+      zone === "current" && reorderPreview && reorderPreview.draggedId === item.id
+    );
+    if (zone === "current" && reorderPreview) {
+      const idx = reorderPreview.groupIds.indexOf(item.id);
+      if (idx >= 0) {
+        const { fromIdx: fIdx, toIdx: tIdx, shiftPx: sPx } = reorderPreview;
+        if (idx === fIdx) {
+          reorderShiftY = (tIdx - fIdx) * sPx;
+        } else if (fIdx < tIdx && idx > fIdx && idx <= tIdx) {
+          reorderShiftY = -sPx;
+        } else if (fIdx > tIdx && idx >= tIdx && idx < fIdx) {
+          reorderShiftY = sPx;
+        }
+      }
+    }
+
+    return (
+      <div
+        key={item.id}
+        data-todo-id={item.id}
+        data-todo-zone={zone}
+        data-todo-pinned={item.pinned ? "1" : "0"}
+        className={`todo-row ${item.done ? "is-done" : ""} ${
+          zone === "upcoming" ? "is-upcoming" : ""
+        } ${isCompleting ? "is-completing" : ""} ${
+          isDraggingThis ? "is-dragging" : ""
+        } ${isReorderSlot ? "is-reorder-slot" : ""} ${
+          isExpanded ? "is-expanded" : ""
+        }`}
+        style={
+          reorderShiftY !== 0
+            ? { transform: `translate3d(0, ${reorderShiftY}px, 0)` }
+            : undefined
+        }
+      >
+        <button
+          type="button"
+          className={`todo-check-circle ${item.done || isCompleting ? "is-checked" : ""}`}
+          title={
+            isRecurring && activeOccDate
+              ? `一键完成本次（${activeOccDate.slice(5)}）并进入下一期`
+              : item.done
+                ? "点击恢复至 Todo List"
+                : "一键标记完成（移入 Done）"
+          }
+          aria-label={item.done ? "恢复至 Todo List" : "标记完成"}
+          onClick={(e) => {
+            e.stopPropagation();
+            if (e.detail > 0) e.currentTarget.blur();
+            handleCheckCircleClick(item);
+          }}
+        >
+          <Check size={10} strokeWidth={3} />
+        </button>
+
+        <div
+          className="todo-content"
+          onPointerDown={(e) => {
+            if (!item.done && !isExpanded) {
+              beginPointerDrag(item, e, 8, false, undefined, zone === "current");
+            }
+          }}
+          onClick={(e) => {
+            if (suppressNextBarClickRef.current) return;
+            if ((e.target as HTMLElement).closest("input, textarea, button, select")) {
+              return;
+            }
+            if (isExpanded) {
+              flushPendingSave();
+              setExpandedTodoId(null);
+            } else {
+              if (expandedTodoId) flushPendingSave();
+              setExpandedTodoId(item.id);
+            }
+          }}
+        >
+          {isExpanded ? (
+            <div className="todo-detail-panel">
+              <AutoGrowTitle
+                className="todo-detail-title"
+                value={item.title}
+                placeholder="Todo 标题…"
+                onChangeValue={(title) => handleUpdateTodoInline(item.id, { title })}
+                onEnter={() => {
+                  flushPendingSave();
+                  setExpandedTodoId(null);
+                }}
+                onBlur={flushPendingSave}
+                onKeyDown={(e) => {
+                  if (e.key === "Escape") {
+                    e.stopPropagation();
+                    flushPendingSave();
+                    setExpandedTodoId(null);
+                  }
+                }}
+              />
+              <textarea
+                className="todo-detail-textarea scroller"
+                rows={3}
+                value={item.content ?? ""}
+                placeholder="填写详细内容、备注或网址链接（Enter 确定，Shift+Enter 换行）…"
+                autoFocus={!item.content}
+                onChange={(e) =>
+                  handleUpdateTodoInline(item.id, { content: e.target.value })
+                }
+                onBlur={flushPendingSave}
+                onKeyDown={(e) => {
+                  if (
+                    e.key === "Enter" &&
+                    !e.shiftKey &&
+                    !e.nativeEvent.isComposing
+                  ) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    flushPendingSave();
+                    setExpandedTodoId(null);
+                    return;
+                  }
+                  if (e.key === "Escape") {
+                    e.stopPropagation();
+                    flushPendingSave();
+                    setExpandedTodoId(null);
+                  }
+                }}
+              />
+              {expandedUrls.length > 0 && (
+                <div className="note-links-strip" style={{ marginTop: 2 }}>
+                  {expandedUrls.map((url) => (
+                    <button
+                      key={url}
+                      type="button"
+                      className="detected-link-btn"
+                      title={`打开链接: ${url}`}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        openExternalUrl(url);
+                      }}
+                    >
+                      <ExternalLink size={11} />
+                      <span>{url.replace(/^https?:\/\//, "")}</span>
+                    </button>
+                  ))}
+                </div>
+              )}
+              <div className="todo-detail-footer">
+                <span className="todo-detail-meta">
+                  <select
+                    aria-label="所属分类"
+                    className="todo-detail-cat-select"
+                    value={item.categoryId || ""}
+                    onClick={(e) => e.stopPropagation()}
+                    onChange={(e) =>
+                      handleUpdateTodoInline(
+                        item.id,
+                        { categoryId: e.target.value || undefined },
+                        0
+                      )
+                    }
+                  >
+                    <option value="">无分类</option>
+                    {categories.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.name}
+                      </option>
+                    ))}
+                  </select>
+                </span>
+                <div className="todo-detail-btns">
+                  <button
+                    type="button"
+                    className="todo-mini-link"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      flushPendingSave();
+                      openScheduleForTodo(item);
+                    }}
+                  >
+                    排程 / 重复
+                  </button>
+                  <button
+                    type="button"
+                    className="todo-confirm-btn"
+                    title="保存并收起（Enter）"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      flushPendingSave();
+                      setExpandedTodoId(null);
+                    }}
+                  >
+                    确定
+                  </button>
+                </div>
+              </div>
+            </div>
+          ) : (
+            <>
+              <div className="todo-title-line">
+                <span className="todo-title">{item.title}</span>
+                {showCategoryChip && itemCategory && (
+                  <span className="todo-cat-badge">
+                    <span
+                      className="todo-cat-dot"
+                      style={{ backgroundColor: itemCategory.color || "#38bdf8" }}
+                    />
+                    {itemCategory.name}
+                  </span>
+                )}
+                {isRecurring && (
+                  <span className="todo-repeat-badge" title={`重复：${repeatSummary}`}>
+                    <Repeat size={10} />
+                  </span>
+                )}
+                {badge ? (
+                  <span className={`countdown-pill variant-${badge.variant}`}>
+                    {badge.text}
+                  </span>
+                ) : isRecurring && !activeOccDate ? (
+                  <span className="countdown-pill variant-future">已结束</span>
+                ) : null}
+                {item.reminderAt && !item.done && !item.reminderFired && (
+                  <span
+                    className="reminder-mini"
+                    title={
+                      item.recurrence?.reminderTime
+                        ? `周期提醒：每次 ${item.recurrence.reminderTime}`
+                        : `提醒：${item.reminderAt.replace("T", " ")}`
+                    }
+                  >
+                    <Bell size={11} />
+                  </span>
+                )}
+              </div>
+              {firstContentLine && (
+                <div className="todo-content-preview" title={item.content}>
+                  {firstContentLine}
+                </div>
+              )}
+            </>
+          )}
+        </div>
+
+        {!isExpanded && (
+          <div className="todo-row-right">
+            <div className="todo-inline-hover-btns">
+              {!item.done && (
+                <button
+                  type="button"
+                  className="circle-action act-schedule"
+                  title="设置日期 / 周期重复 / 提醒"
+                  aria-label="排程与重复"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    openScheduleForTodo(item);
+                  }}
+                >
+                  <Calendar size={11} />
+                </button>
+              )}
+              <button
+                type="button"
+                className="circle-action act-delete"
+                title="删除"
+                aria-label="删除 Todo"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  handleDeleteTodo(item.id);
+                }}
+              >
+                <X size={12} strokeWidth={2.6} />
+              </button>
+            </div>
+
+            {!item.done && (
+              <button
+                type="button"
+                className={`todo-star-btn ${item.pinned ? "is-starred" : ""}`}
+                title={item.pinned ? "取消重要标星" : "标为重要（置顶）"}
+                aria-label="切换重要标星"
+                aria-pressed={item.pinned}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  if (e.detail > 0) e.currentTarget.blur();
+                  handleTogglePin(item.id);
+                }}
+              >
+                <Star
+                  size={13}
+                  fill={item.pinned ? "currentColor" : "none"}
+                  strokeWidth={2}
+                />
+              </button>
+            )}
+          </div>
+        )}
+      </div>
+    );
+  };
 
   return (
     <div className={`widget-stage ${snowEnabled ? "has-snow-roof" : ""}`}>
@@ -1634,7 +2035,7 @@ export function TodoCalendarWindow() {
               if (activeTab !== "todo") return;
               if (
                 (e.target as HTMLElement).closest(
-                  ".todo-row, button, input, textarea, select, a"
+                  ".todo-row, .todo-upcoming-divider, button, input, textarea, select, a"
                 )
               ) {
                 return;
@@ -1654,341 +2055,35 @@ export function TodoCalendarWindow() {
                     : `「${activeFilterLabel}」下暂无未完成项`
                   : "暂无已完成项"}
               </div>
+            ) : hasUpcomingSplit ? (
+              <>
+                {currentTodos.length > 0 ? (
+                  currentTodos.map((item) => renderTodoRow(item, "current"))
+                ) : (
+                  <div className="todo-section-clear">今日待办已清 ✨</div>
+                )}
+
+                <button
+                  type="button"
+                  className={`todo-upcoming-divider ${
+                    upcomingCollapsed ? "is-collapsed" : ""
+                  }`}
+                  aria-expanded={!upcomingCollapsed}
+                  title={upcomingCollapsed ? "展开后续排期" : "折叠后续排期"}
+                  onClick={toggleUpcomingCollapsed}
+                >
+                  <span className="todo-upcoming-label">后续排期</span>
+                  <span className="todo-upcoming-count">· {upcomingTodos.length}</span>
+                  <span className="todo-upcoming-line" aria-hidden="true" />
+                  <ChevronDown size={13} className="todo-upcoming-chevron" />
+                </button>
+                {!upcomingCollapsed &&
+                  upcomingTodos.map((item) => renderTodoRow(item, "upcoming"))}
+              </>
             ) : (
-              todoList.map((item) => {
-                const isRecurring = Boolean(item.recurrence && item.startDate);
-                const activeOccDate = isRecurring
-                  ? getActiveOccurrenceDate(item, todayKey)
-                  : item.startDate;
-                const spanDays = getEffectiveSpanDays(item);
-                const effectiveEnd =
-                  activeOccDate && spanDays > 0
-                    ? addDaysToKey(activeOccDate, spanDays)
-                    : activeOccDate;
-                const badge = activeOccDate
-                  ? getCountdownBadge(activeOccDate, effectiveEnd || undefined, item.done)
-                  : null;
-                const repeatSummary = isRecurring
-                  ? formatRecurrenceSummary(item.recurrence, item.startDate)
-                  : "";
-                const isExpanded = expandedTodoId === item.id;
-                const isCompleting = Boolean(completingIds[item.id]);
-                const isDraggingThis = activeDrag?.todoId === item.id;
-                const itemCategory = item.categoryId ? categoryMap.get(item.categoryId) : undefined;
-                const showCategoryChip =
-                  Boolean(itemCategory) &&
-                  (!categoryFilter.startsWith("cat:") || activeTab === "done");
-                const firstContentLine = item.content
-                  ?.trim()
-                  .split(/\r?\n/)
-                  .find((l) => l.trim())
-                  ?.trim();
-                const expandedUrls = isExpanded
-                  ? extractUrls(`${item.title}\n${item.content || ""}`)
-                  : [];
-
-                let reorderShiftY = 0;
-                const isReorderSlot = Boolean(
-                  reorderPreview && reorderPreview.draggedId === item.id
-                );
-                if (reorderPreview) {
-                  const idx = reorderPreview.groupIds.indexOf(item.id);
-                  if (idx >= 0) {
-                    const { fromIdx: fIdx, toIdx: tIdx, shiftPx: sPx } = reorderPreview;
-                    if (idx === fIdx) {
-                      reorderShiftY = (tIdx - fIdx) * sPx;
-                    } else if (fIdx < tIdx && idx > fIdx && idx <= tIdx) {
-                      reorderShiftY = -sPx;
-                    } else if (fIdx > tIdx && idx >= tIdx && idx < fIdx) {
-                      reorderShiftY = sPx;
-                    }
-                  }
-                }
-
-                return (
-                  <div
-                    key={item.id}
-                    data-todo-id={item.id}
-                    data-todo-pinned={item.pinned ? "1" : "0"}
-                    className={`todo-row ${item.done ? "is-done" : ""} ${
-                      isCompleting ? "is-completing" : ""
-                    } ${isDraggingThis ? "is-dragging" : ""} ${
-                      isReorderSlot ? "is-reorder-slot" : ""
-                    } ${isExpanded ? "is-expanded" : ""}`}
-                    style={
-                      reorderShiftY !== 0
-                        ? { transform: `translate3d(0, ${reorderShiftY}px, 0)` }
-                        : undefined
-                    }
-                  >
-                    <button
-                      type="button"
-                      className={`todo-check-circle ${
-                        item.done || isCompleting ? "is-checked" : ""
-                      }`}
-                      title={
-                        isRecurring && activeOccDate
-                          ? `一键完成本次（${activeOccDate.slice(5)}）并进入下一期`
-                          : item.done
-                            ? "点击恢复至 Todo List"
-                            : "一键标记完成（移入 Done）"
-                      }
-                      aria-label={item.done ? "恢复至 Todo List" : "标记完成"}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        if (e.detail > 0) e.currentTarget.blur();
-                        handleCheckCircleClick(item);
-                      }}
-                    >
-                      <Check size={10} strokeWidth={3} />
-                    </button>
-
-                    <div
-                      className="todo-content"
-                      onPointerDown={(e) => {
-                        if (!item.done && !isExpanded) {
-                          beginPointerDrag(item, e, 8, false);
-                        }
-                      }}
-                      onClick={(e) => {
-                        if (suppressNextBarClickRef.current) return;
-                        if (
-                          (e.target as HTMLElement).closest("input, textarea, button, select")
-                        ) {
-                          return;
-                        }
-                        if (isExpanded) {
-                          flushPendingSave();
-                          setExpandedTodoId(null);
-                        } else {
-                          if (expandedTodoId) flushPendingSave();
-                          setExpandedTodoId(item.id);
-                        }
-                      }}
-                    >
-                      {isExpanded ? (
-                        <div className="todo-detail-panel">
-                          <AutoGrowTitle
-                            className="todo-detail-title"
-                            value={item.title}
-                            placeholder="Todo 标题…"
-                            onChangeValue={(title) =>
-                              handleUpdateTodoInline(item.id, { title })
-                            }
-                            onEnter={() => {
-                              flushPendingSave();
-                              setExpandedTodoId(null);
-                            }}
-                            onBlur={flushPendingSave}
-                            onKeyDown={(e) => {
-                              if (e.key === "Escape") {
-                                e.stopPropagation();
-                                flushPendingSave();
-                                setExpandedTodoId(null);
-                              }
-                            }}
-                          />
-                          <textarea
-                            className="todo-detail-textarea scroller"
-                            rows={3}
-                            value={item.content ?? ""}
-                            placeholder="填写详细内容、备注或网址链接（Enter 确定，Shift+Enter 换行）…"
-                            autoFocus={!item.content}
-                            onChange={(e) =>
-                              handleUpdateTodoInline(item.id, { content: e.target.value })
-                            }
-                            onBlur={flushPendingSave}
-                            onKeyDown={(e) => {
-                              if (
-                                e.key === "Enter" &&
-                                !e.shiftKey &&
-                                !e.nativeEvent.isComposing
-                              ) {
-                                e.preventDefault();
-                                e.stopPropagation();
-                                flushPendingSave();
-                                setExpandedTodoId(null);
-                                return;
-                              }
-                              if (e.key === "Escape") {
-                                e.stopPropagation();
-                                flushPendingSave();
-                                setExpandedTodoId(null);
-                              }
-                            }}
-                          />
-                          {expandedUrls.length > 0 && (
-                            <div className="note-links-strip" style={{ marginTop: 2 }}>
-                              {expandedUrls.map((url) => (
-                                <button
-                                  key={url}
-                                  type="button"
-                                  className="detected-link-btn"
-                                  title={`打开链接: ${url}`}
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    openExternalUrl(url);
-                                  }}
-                                >
-                                  <ExternalLink size={11} />
-                                  <span>{url.replace(/^https?:\/\//, "")}</span>
-                                </button>
-                              ))}
-                            </div>
-                          )}
-                          <div className="todo-detail-footer">
-                            <span className="todo-detail-meta">
-                              <select
-                                aria-label="所属分类"
-                                className="todo-detail-cat-select"
-                                value={item.categoryId || ""}
-                                onClick={(e) => e.stopPropagation()}
-                                onChange={(e) =>
-                                  handleUpdateTodoInline(
-                                    item.id,
-                                    { categoryId: e.target.value || undefined },
-                                    0
-                                  )
-                                }
-                              >
-                                <option value="">无分类</option>
-                                {categories.map((c) => (
-                                  <option key={c.id} value={c.id}>
-                                    {c.name}
-                                  </option>
-                                ))}
-                              </select>
-                            </span>
-                            <div className="todo-detail-btns">
-                              <button
-                                type="button"
-                                className="todo-mini-link"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  flushPendingSave();
-                                  openScheduleForTodo(item);
-                                }}
-                              >
-                                排程 / 重复
-                              </button>
-                              <button
-                                type="button"
-                                className="todo-confirm-btn"
-                                title="保存并收起（Enter）"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  flushPendingSave();
-                                  setExpandedTodoId(null);
-                                }}
-                              >
-                                确定
-                              </button>
-                            </div>
-                          </div>
-                        </div>
-                      ) : (
-                        <>
-                          <div className="todo-title-line">
-                            <span className="todo-title">{item.title}</span>
-                            {showCategoryChip && itemCategory && (
-                              <span className="todo-cat-badge">
-                                <span
-                                  className="todo-cat-dot"
-                                  style={{ backgroundColor: itemCategory.color || "#38bdf8" }}
-                                />
-                                {itemCategory.name}
-                              </span>
-                            )}
-                            {isRecurring && (
-                              <span className="todo-repeat-badge" title={`重复：${repeatSummary}`}>
-                                <Repeat size={10} />
-                              </span>
-                            )}
-                            {badge ? (
-                              <span className={`countdown-pill variant-${badge.variant}`}>
-                                {badge.text}
-                              </span>
-                            ) : isRecurring && !activeOccDate ? (
-                              <span className="countdown-pill variant-future">已结束</span>
-                            ) : null}
-                            {item.reminderAt && !item.done && !item.reminderFired && (
-                              <span
-                                className="reminder-mini"
-                                title={
-                                  item.recurrence?.reminderTime
-                                    ? `周期提醒：每次 ${item.recurrence.reminderTime}`
-                                    : `提醒：${item.reminderAt.replace("T", " ")}`
-                                }
-                              >
-                                <Bell size={11} />
-                              </span>
-                            )}
-                          </div>
-                          {firstContentLine && (
-                            <div className="todo-content-preview" title={item.content}>
-                              {firstContentLine}
-                            </div>
-                          )}
-                        </>
-                      )}
-                    </div>
-
-                    {!isExpanded && (
-                      <div className="todo-row-right">
-                        <div className="todo-inline-hover-btns">
-                          {!item.done && (
-                            <button
-                              type="button"
-                              className="circle-action act-schedule"
-                              title="设置日期 / 周期重复 / 提醒"
-                              aria-label="排程与重复"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                openScheduleForTodo(item);
-                              }}
-                            >
-                              <Calendar size={11} />
-                            </button>
-                          )}
-                          <button
-                            type="button"
-                            className="circle-action act-delete"
-                            title="删除"
-                            aria-label="删除 Todo"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              handleDeleteTodo(item.id);
-                            }}
-                          >
-                            <X size={12} strokeWidth={2.6} />
-                          </button>
-                        </div>
-
-                        {!item.done && (
-                          <button
-                            type="button"
-                            className={`todo-star-btn ${item.pinned ? "is-starred" : ""}`}
-                            title={item.pinned ? "取消重要标星" : "标为重要（置顶）"}
-                            aria-label="切换重要标星"
-                            aria-pressed={item.pinned}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              if (e.detail > 0) e.currentTarget.blur();
-                              handleTogglePin(item.id);
-                            }}
-                          >
-                            <Star
-                              size={13}
-                              fill={item.pinned ? "currentColor" : "none"}
-                              strokeWidth={2}
-                            />
-                          </button>
-                        )}
-                      </div>
-                    )}
-                  </div>
-                );
-              })
+              todoList.map((item) =>
+                renderTodoRow(item, activeTab === "done" ? "done" : "current")
+              )
             )}
           </div>
 

@@ -4730,6 +4730,106 @@ input[type="checkbox"] {
   background: rgba(255, 255, 255, 0.25);
 }
 
+/* Minimal single-divider split between current and upcoming scheduled todos */
+.todo-upcoming-divider {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  margin: 10px 0 3px;
+  padding: 5px 8px;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  font-family: inherit;
+  font-size: calc(var(--base-font-size) * 0.88);
+  font-weight: 500;
+  letter-spacing: 0.02em;
+  color: rgba(224, 242, 254, 0.6);
+  text-align: left;
+  cursor: pointer;
+  user-select: none;
+  flex-shrink: 0;
+  transition: color 140ms ease, background-color 140ms ease;
+}
+
+.todo-upcoming-divider:hover {
+  color: rgba(224, 242, 254, 0.92);
+  background: rgba(186, 230, 253, 0.06);
+}
+
+.todo-upcoming-label {
+  line-height: 1.25;
+  flex-shrink: 0;
+}
+
+.todo-upcoming-count {
+  font-size: calc(var(--base-font-size) * 0.84);
+  font-variant-numeric: tabular-nums;
+  color: rgba(224, 242, 254, 0.44);
+  line-height: 1.25;
+  flex-shrink: 0;
+  transition: color 140ms ease;
+}
+
+.todo-upcoming-divider:hover .todo-upcoming-count {
+  color: rgba(224, 242, 254, 0.72);
+}
+
+.todo-upcoming-line {
+  flex: 1;
+  min-width: 12px;
+  height: 1px;
+  margin: 0 2px;
+  background: linear-gradient(
+    90deg,
+    rgba(186, 230, 253, 0.24) 0%,
+    rgba(186, 230, 253, 0.05) 100%
+  );
+  transition: background 140ms ease;
+}
+
+.todo-upcoming-divider:hover .todo-upcoming-line {
+  background: linear-gradient(
+    90deg,
+    rgba(186, 230, 253, 0.38) 0%,
+    rgba(186, 230, 253, 0.1) 100%
+  );
+}
+
+.todo-upcoming-chevron {
+  flex-shrink: 0;
+  opacity: 0.65;
+  transition: transform 160ms cubic-bezier(0.22, 1, 0.36, 1), opacity 140ms ease;
+}
+
+.todo-upcoming-divider:hover .todo-upcoming-chevron {
+  opacity: 1;
+}
+
+.todo-upcoming-divider.is-collapsed .todo-upcoming-chevron {
+  transform: rotate(-90deg);
+}
+
+.todo-section-clear {
+  padding: 10px 8px 4px;
+  font-size: calc(var(--base-font-size) * 0.88);
+  color: rgba(186, 230, 253, 0.72);
+  line-height: 1.45;
+  user-select: none;
+}
+
+.todo-row.is-upcoming {
+  opacity: 0.82;
+  transition: opacity 140ms ease, background-color 120ms ease;
+}
+
+.todo-row.is-upcoming:hover,
+.todo-row.is-upcoming:focus-within,
+.todo-row.is-upcoming.is-expanded {
+  opacity: 1;
+}
+
 /* Physical slider-block squeeze reorder animation */
 .todo-list.is-reordering .todo-row {
   transition:
